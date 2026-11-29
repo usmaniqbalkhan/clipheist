@@ -1169,6 +1169,9 @@ def _fetch_piece(job, clip, full_audio):
             break
         clip.update(status="rendering" if clip.get("status") == "error" else clip.get("status"), error=None)
         _fetch_piece_once(job, clip, full_audio)
+        if clip.get("stopped"):        # given up on during this try: it keeps the message saying so
+            clip.update(status="error", error=LATE)
+            return
         if clip.get("status") != "error":
             return
         if i < len(PIECE_TRIES) - 1:
@@ -1427,15 +1430,22 @@ def _run_job(job):
     def find_face(clip):
         """The gameplay layout's webcam, looked for once per video in the first file of it there is here: the whole
         video, or a clip's own stretch. With Modal making the clips, the first clip's stretch is fetched here to look
-        in (that clip is then made here too); the other clips wait for the answer and go to Modal with the box."""
+        in (that clip is then made here too); the other clips wait for the answer and go to Modal with the box.
+        The stretch is tried once, not PIECE_TRIES times minutes apart, and found or not it is never fetched again
+        for this: every other gameplay clip waits on this lock, with its own CLIP_MINUTES clock already running."""
         with face_lock:
             if "box" not in face_state:
                 path = clip.get("src") or job.get("source_path")
                 if not path and clip.pop("remote", None):
-                    _fetch_piece(job, clip, audio)
+                    _fetch_piece_once(job, clip, audio)
                     path = clip.get("src") if clip["status"] != "error" else None
-                    if not path:             # not fetched here: Modal still tries, and the next clip looks
+                    if clip.get("stopped"):  # the video gave up on this clip meanwhile: it stays failed
+                        clip.update(status="error", error=LATE)
+                    elif not path:           # not fetched here: Modal still makes it, with no webcam box
                         clip.update(status="rendering", error=None, remote=True)
+                    if not path:
+                        face_state["box"] = None
+                        notes.append("This stream's webcam could not be looked for, so its clips show the game across the whole screen.")
                 if not path:
                     return None
                 face_state["box"] = _facecam(job, path)
@@ -1457,6 +1467,8 @@ def _run_job(job):
             box = find_face(clip)
             if box:
                 clip["facecam"] = box
+            if clip.get("stopped"):          # given up on while its stretch was fetched for the webcam
+                return
         if config.SKIP_STATIC and clip.get("src") and clip["status"] != "error" and _mostly_static(clip):
             clip.update(status="dropped", error=None)
             notes.append(f"A clip from {round(clip['start'])}s was left out: it sat in an ad break or a static screen.")
