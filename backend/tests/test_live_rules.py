@@ -169,6 +169,7 @@ patches = []
 
 class U:
     email, is_admin = "fan@example.com", False
+    google_sub, password_hash = "g-fan", None        # signed in with Google, as on the website
 
 
 real_profile = credits.profile
