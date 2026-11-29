@@ -1902,6 +1902,10 @@ def _worker(quick_only=False):
                     if c.get("status") in ("queued", "rendering"):
                         # its work still going on is stopped too: a clip said to be failed is never made and charged
                         c.update(status="error", error=STOPPED_EARLY, stopped="failed")
+                    elif c.get("status") == "error" and not c.get("stopped"):
+                        # between two tries at its stretch (_fetch_piece): no next try, so it is never made and
+                        # charged after the video failed. It keeps its own error until that try ends.
+                        c["stopped"] = "failed"
                 _set(job, status="error", error=safe.friendly(e), stage="Stopped")
                 creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
         finally:

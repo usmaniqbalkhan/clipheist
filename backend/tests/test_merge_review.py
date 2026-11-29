@@ -189,6 +189,56 @@ check("...its clips say the video stopped before they were made, even the one be
       [(c["status"], c.get("error")) for c in broke["clips"]], [("error", jobs.STOPPED_EARLY)] * 3)
 check("...and none of them is finished and charged after that", (spent, broke.get("charged") or 0), ([], 0))
 
+# ---- C1: a long YouTube video fails while its clips wait between two tries at their stretch
+tries, between = {}, threading.Event()
+
+
+def refused_once(url, out_dir, stem, start, end, quality, exact=False):
+    cid = stem.split(".")[0]
+    tries[cid] = tries.get(cid, 0) + 1
+    if tries[cid] == 1:
+        raise media.YouTubeBlocked("Sign in to confirm you're not a bot")    # refused now, fine on the next try
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = out_dir / f"{stem}.mp4"
+    p.write_bytes(b"v")
+    return p
+
+
+def failing_between(job, futures, *a, **k):
+    until(lambda: len(job["clips"]) == 3 and all(c["status"] == "error" for c in job["clips"]), 10)
+    between.set()
+    raise RuntimeError("the disk is full")       # the video fails while its clips sleep before their next try
+
+
+saved_media = {k: getattr(media, k) for k in ("info", "download_audio", "download_section", "forget_video", "youtube_words", "find_offset")}
+saved_long, saved_tries = jobs.LONG_VIDEO, jobs.PIECE_TRIES
+media.info = lambda url: {"kind": "video", "duration": 240.0, "is_live": False, "title": "Long talk", "uploader": "someone"}
+media.download_audio = lambda url, d, *a, **k: Path(d) / "audio.m4a"
+media.download_section, media.forget_video = refused_once, lambda url: None
+media.youtube_words = lambda url: None
+media.find_offset = lambda full, part, want, **k: want
+jobs.LONG_VIDEO, jobs.PIECE_TRIES = 60, (0, 1.5, 1.5)    # only each clip's stretch is fetched, a moment between tries
+jobs._wait_for_clips = failing_between
+jobs.delete(upload_job(me.id, 4, {})["id"])      # only the video's length for the stand-ins: no card of its own
+with ctx.as_user(me.id):
+    longv = jobs.create({"type": "url", "url": "https://www.youtube.com/watch?v=LONGVIDEO01"}, {"max_clips": 3}, enqueue=False)
+spent.clear()
+jobs._q.put(("job", longv["id"], None), user=me.id)
+check("the clips are waiting for their next try when the video fails", between.wait(15))
+check("the failed long video is wrapped up", settled(longv))
+time.sleep(2.5)                                   # past the wait before the next try
+check("...and once their wait is over", settled(longv))
+jobs._wait_for_clips, jobs.LONG_VIDEO, jobs.PIECE_TRIES = real_wait, saved_long, saved_tries
+for k, v in saved_media.items():
+    setattr(media, k, v)
+check("a long video that fails while its clips wait for a next try says it failed",
+      (longv["status"], "disk is full" in (longv.get("error") or "")), ("error", True))
+check("...no clip is tried again after that", [tries.get(c["id"]) for c in longv["clips"]], [1] * 3)
+check("...each says the video stopped before it was made",
+      [(c["status"], c.get("error")) for c in longv["clips"]], [("error", jobs.STOPPED_EARLY)] * 3)
+check("...and none is made and charged", (spent, longv.get("charged") or 0, [c.get("charged") for c in longv["clips"]]),
+      ([], 0, [None] * 3))
+
 # ---- C1: a clip of the cancelled video made again later: made, and charged once
 PROFILE.update(plan="free", left=3, watermark=False, unlimited=False)
 c0 = job["clips"][0]
