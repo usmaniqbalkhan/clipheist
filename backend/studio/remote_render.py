@@ -22,6 +22,18 @@ def enabled() -> bool:
     return bool(URL and TOKEN)
 
 
+# YouTube refuses Modal's data-centre addresses, and the clip maker there has none of this server's saved YouTube
+# cookies, so YouTube clips are made on this server. PEAKCUT_RENDER_YOUTUBE=1 sends them to Modal too (only worth it
+# once Modal has a way past YouTube's check of its own).
+YOUTUBE_TOO = os.environ.get("PEAKCUT_RENDER_YOUTUBE", "0") == "1"
+
+
+def use_for(url: str) -> bool:
+    """Are this link's clips made on Modal? Twitch and Kick yes, YouTube no (see YOUTUBE_TOO)."""
+    from . import media
+    return enabled() and (YOUTUBE_TOO or not media.is_youtube(url or ""))
+
+
 # What a clip carries to the clip maker: its cut, its text and its look. Things that live in files on this machine
 # (a campaign's logo, the streamer's cam found in the whole video) are not sent: those clips are made here.
 CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "watermark_text",
@@ -50,7 +62,7 @@ def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = N
     r = httpx.post(URL + "/cut", json=body, headers={"Authorization": f"Bearer {TOKEN}"},
                    timeout=httpx.Timeout(600, connect=20), follow_redirects=True)
     if r.status_code != 200:
-        raise RuntimeError(f"Modal clip maker said {r.status_code}: {r.text[-300:]}")
+        raise RuntimeError(f"Modal clip maker said {r.status_code}: {r.text[-900:]}")
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
         meta = json.loads(z.read("meta.json"))
         if local.get("watermark") and "mark" not in meta:

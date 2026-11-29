@@ -1,5 +1,5 @@
 """When YouTube refuses this server, links keep working: YouTube is asked as another app, then through our other
-addresses. Only when every way is refused is a link turned away, and then only for a few minutes."""
+addresses. Only when every way is refused is that video turned away, and then only for a few minutes."""
 import os, sys, tempfile
 os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-ytroutes-")
 os.environ.update(DATABASE_URL="")
@@ -19,9 +19,7 @@ BOT = RuntimeError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
 
 def reset(proxies=()):
     config.YT_PROXIES = list(proxies)
-    media._ROUTE_REFUSED.clear()
-    media._ROUTE_LAST = ""
-    media._yt_refused_until = 0.0
+    media.reset_youtube_refusals()
 
 
 def asker(refuse):
@@ -87,14 +85,16 @@ try:
     got = "answered"
 except media.YouTubeBlocked as e:
     got = str(e)
-check("every way refused (or the other address down): a clear message, not a raw error", got, media.YT_BLOCKED)
-check("then YouTube links are turned away at once for a few minutes", media.youtube_paused())
+check("every way refused (or the other address down): a clear message, not a raw error", got, media.YT_VIDEO_BLOCKED)
+check("one refused video does not turn every YouTube link away", not media.youtube_paused())
 work, seen = asker(set())
 try:
     media._yt(YT, work)
 except media.YouTubeBlocked:
     pass
-check("...without asking YouTube again meanwhile", seen, [])
+check("that video is turned away at once for a few minutes, without asking YouTube again meanwhile", seen, [])
+work, seen = asker(set())
+check("...while another video is still asked, and comes through", media._yt("https://www.youtube.com/watch?v=other", work), "plain")
 
 reset()
 
@@ -131,7 +131,7 @@ class FakeYDL:
 
 
 real = media._ydl
-media._ydl = lambda opts: FakeYDL(opts)
+media._ydl = lambda opts, url="": FakeYDL(opts)
 got = media.info(YT)
 media._ydl = real
 check("a link's details come through another way when the plain one is refused", (got["title"], got["duration"], len(calls)), ("T", 61.0, 2))

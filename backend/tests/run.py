@@ -105,6 +105,7 @@ def main() -> int:
                 ("campaigns to earn from, read from Content Rewards", ["tests/test_campaigns.py"]),
                 ("each campaign's own result rules", ["tests/test_campaign_rules.py"]),
                 ("YouTube keeps working when it refuses this server", ["tests/test_youtube_routes.py"]),
+                ("YouTube refuses one video, not every link; cookies; what YouTube said; YouTube clips made here", ["tests/test_youtube_refusals.py"]),
                 ("cancelling a video while it is being made", ["tests/test_cancel.py"]),
                 ("the speech machine starts fresh when its memory fills", ["tests/test_asr_worker.py"]),
                 ("the AI hears each decided clip (Gemini only); chat speed on Kick too", ["tests/test_listen.py"]),

@@ -260,6 +260,9 @@ label.ck input{accent-color:var(--brand);margin:0}
 .getvid b{display:block;font-size:14.5px;color:var(--brand-ink)}
 .getvid span{font-size:13px;color:var(--dim);line-height:1.5}
 .getvid .gv-act{display:flex;gap:8px;flex-wrap:wrap}
+.ytsaid{margin-top:8px;font-size:12px;color:var(--dim);text-align:left}
+.ytsaid summary{cursor:pointer}
+.ytsaid code{display:block;margin-top:6px;white-space:pre-wrap;word-break:break-word;font-size:11.5px}
 .soonbox{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;background:var(--brand-soft);font-size:13.5px;line-height:1.5;color:var(--text)}
 .soonbox .pill{background:var(--brand-ink);color:#fff;flex:none;margin-top:1px}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--muted);color:var(--dim);white-space:nowrap;text-decoration:none}
@@ -2550,8 +2553,10 @@ function playerSrc(k, e) {
 // YouTube wouldn't hand a video over: a next step, not an error. If the video is yours (or you may use it), get the
 // file yourself, for example from YouTube Studio, and it comes back through the normal upload with the same settings.
 const isYtRefused = j => /^YouTube (didn't hand|isn't letting)/.test(j.error || "") && j.source?.type === "url";
+// What YouTube really said when it refused (the server only sends it to admins): the reason, for fixing it.
+const ytSaid = t => t ? `<details class="ytsaid"><summary>What YouTube said (only admins see this)</summary><code>${esc(t)}</code></details>` : "";
 const getVid = j => `<div class="getvid"><span class="nc-ic">${ic("down")}</span><div><b>One quick step to get this video</b>
-    <span>YouTube didn't hand this one over to this computer. If you have the video file (for your own videos, YouTube Studio lets you download it), upload it here. Your settings stay the same. An admin can also add YouTube cookies in Settings, Connected apps.</span></div>
+    <span>YouTube didn't hand this one over to this computer. If you have the video file (for your own videos, YouTube Studio lets you download it), upload it here. Your settings stay the same. An admin can also add YouTube cookies in Settings, Connected apps.</span>${ytSaid(j.yt_detail)}</div>
   <div class="gv-act"><button class="btn primary" data-act="regetfile" data-j="${esc(j.id)}">${ic("up")}Upload the file</button></div></div>`;
 // Posting needs at least one platform's app set up on this server (Settings, Connected apps, by an admin). Until then
 // people who aren't admins see a short note instead of posting controls; the admin sees how to set it up.
@@ -5832,16 +5837,19 @@ async function ytCookiesCard(logo) {
   const act = `<button class="btn sm ${st.saved ? "ghost" : "primary"}" data-act="appsetup" data-p="ytdl">${ic("cog")}${st.saved ? "Replace" : "Add cookies"}</button>`
     + (st.saved ? `<button class="btn sm ghost" data-act="ytcookies" data-remove="1">Remove</button>` : "");
   const panel = open ? `<div class="appsetup">
-      <p class="sub">YouTube refuses many servers with "Sign in to confirm you're not a bot". Cookies from a signed-in YouTube account get past it. Use a spare Google account, not your main one.</p>
-      <ol><li>In a private browser window, sign in to YouTube with that account.</li>
-        <li>With an extension such as <b>Get cookies.txt LOCALLY</b>, export the cookies for youtube.com.</li>
-        <li>Paste the whole file below and save. Then close that private window without signing out.</li></ol>
+      <p class="sub">YouTube refuses many servers with "Sign in to confirm you're not a bot". Cookies from a signed-in YouTube account get past it. Use a spare Google account made just for this, never your main one: YouTube can limit an account that downloads a lot.</p>
+      <ol><li>On your computer, add the browser extension <b>Get cookies.txt LOCALLY</b> and allow it in private (incognito) windows.</li>
+        <li>Open a private window and sign in to <b>youtube.com</b> with the spare account. Keep only that one tab open.</li>
+        <li>In that tab, go to youtube.com/robots.txt. Then open the extension and export the cookies for youtube.com. Keep the format <b>Netscape</b> (a cookies.txt file).</li>
+        <li>Close the private window straight away. Don't sign out first: signing out cancels the cookies.</li>
+        <li>Open the exported file, copy all of it, paste it below and press Save. YouTube links are tried again at once with it.</li></ol>
+      <p class="sub">When YouTube links start failing again (usually after a few weeks), do the same again and press Replace.</p>
       <label class="f">cookies.txt<textarea id="ytc" rows="6" spellcheck="false" autocomplete="off" placeholder="# Netscape HTTP Cookie File"></textarea></label>
       <div class="row"><button class="btn primary" data-act="ytcookies">Save</button><button class="btn ghost" data-act="appsetup" data-p="">Close</button></div></div>` : "";
   return `<section class="set-sec"><h2>YouTube links</h2><p class="help">Only needed when YouTube links (videos or lives) fail with "YouTube isn't letting ClipHeist download".</p>
     <div class="apps"><div class="appcard"><div class="apphead"><span class="applogo">${logo}</span>
     <div class="apptx"><b>YouTube cookies</b><span>${st.saved ? `Saved ${esc(new Date(st.updated * 1000).toLocaleString())}. Used for every YouTube link.` : "None saved."}</span></div>
-    <div class="appact">${act}</div></div>${panel}</div></div></section>`;
+    <div class="appact">${act}</div></div>${panel}${st.last_refusal ? `<p class="sub">Last refused: ${esc(new Date(st.last_refusal.at * 1000).toLocaleString())}, video ${esc(st.last_refusal.video)}.</p>${ytSaid(st.last_refusal.detail)}` : ""}</div></div></section>`;
 }
 async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
 
@@ -5856,7 +5864,7 @@ function drawClipDlg(full) {
       <div class="vp-bar"><button type="button" class="vp-b vp-pp" aria-label="Play or pause">${VP.pause}</button>
         <input type="range" class="vp-seek" min="0" max="1000" value="0" step="1" aria-label="Seek"><span class="vp-t">0:00</span>
         <button type="button" class="vp-b vp-mute" aria-label="Sound on or off">${VP.vol}</button><button type="button" class="vp-b vp-fs" aria-label="Full screen">${VP.fs}</button></div></div>`
-    : c.status === "error" ? `<div class="err" style="padding:20px;text-align:center">${esc(c.error || "Could not make this clip.")}</div>`
+    : c.status === "error" ? `<div class="err" style="padding:20px;text-align:center">${esc(c.error || "Could not make this clip.")}${ytSaid(c.yt_detail)}</div>`
     : `<span class="making">${c.status === "rendering" ? "Making this clip…" : "Waiting its turn…"}</span>`;
   if (full) {
     // The clip editor. Left: the clip, and a live preview drawn in the browser while you change the big text, captions,
