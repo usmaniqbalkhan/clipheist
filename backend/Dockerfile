@@ -3,8 +3,13 @@
 FROM python:3.11-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates bzip2 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+ && apt-get install -y --no-install-recommends ca-certificates bzip2 fontconfig fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
+# ffmpeg is a current static build, not Debian's. Twitch sends its videos as fragmented MP4 (fMP4 HLS), and Debian's
+# ffmpeg (7.1) cuts a stretch of one into an empty file without saying so. This is ffmpeg 9.1, pinned by its
+# fingerprint (the tag "9.1" of mwader/static-ffmpeg), and deploy/modal_render.py uses the very same one.
+COPY --from=mwader/static-ffmpeg@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 /ffmpeg /ffprobe /usr/local/bin/
+RUN ffmpeg -hide_banner -version | head -1
 # yt-dlp needs a JavaScript runtime for YouTube
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 

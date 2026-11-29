@@ -368,7 +368,15 @@ def download_section(url: str, out_dir: Path, stem: str, start: float, end: floa
         with _ydl({**opts, **x}) as ydl:
             ydl.download([url])
     _yt(url, work)
-    return _biggest(out_dir, stem)
+    p = _biggest(out_dir, stem)
+    if p.stat().st_size < EMPTY_PIECE:
+        # an old ffmpeg cuts a Twitch video (fragmented MP4) into a file with no picture in it, and says nothing
+        p.unlink(missing_ok=True)
+        raise RuntimeError("The site sent an empty stretch of this video, so this part could not be cut.")
+    return p
+
+
+EMPTY_PIECE = 10_000    # bytes: even a few seconds of the smallest video are far more than this
 
 
 def find_offset(full: np.ndarray, part: np.ndarray, expected: float, search=20.0) -> float:

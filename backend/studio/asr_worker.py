@@ -46,8 +46,8 @@ def _restart(why: str):
     threading.Timer(0.3, lambda: os._exit(1)).start()     # after this answer has gone out
 
 
-def _card_share():
-    """Share of the card's memory in use (0 to 1), or None if it can't be read."""
+def _card_memory():
+    """(MB in use, MB in all) of the card's memory, or None if it can't be read."""
     try:
         import ctypes
         nv = ctypes.CDLL("libnvidia-ml.so.1")
@@ -62,9 +62,37 @@ def _card_share():
         m = Mem()
         if nv.nvmlDeviceGetMemoryInfo(h, ctypes.byref(m)) != 0 or not m.total:
             return None
-        return m.used / m.total
+        return m.used / 2 ** 20, m.total / 2 ** 20
     except Exception:  # noqa: BLE001
         return None
+
+
+def _card_share():
+    """Share of the card's memory in use (0 to 1), or None if it can't be read."""
+    m = _card_memory()
+    return m[0] / m[1] if m else None
+
+
+CUDA_OK = False         # set by load_models(): the models really went onto the card
+ON_CARD_MB = 200        # the English model alone takes over a gigabyte of the card's memory
+
+
+def load_models():
+    """Load every language's model now, so the first request is not the slow one, and check they really went onto
+    the card. When the speech library's CUDA part cannot load (a CUDA too old for it, say), it says so only in its
+    log and quietly decodes on the processor, which is slow and still pays for the card."""
+    global CUDA_OK
+    before = _card_memory()
+    for lang in LANGS:
+        transcribe._recognizer(lang)
+    after = _card_memory()
+    CUDA_OK = transcribe.PROVIDER == "cuda" and bool(before and after) and after[0] - before[0] >= ON_CARD_MB
+    return CUDA_OK
+
+
+def provider() -> str:
+    """What the models really run on: "cuda" only when they went onto the card."""
+    return transcribe.PROVIDER if transcribe.PROVIDER != "cuda" or CUDA_OK else "cpu (CUDA did not load)"
 
 
 @app.get("/healthz")
@@ -72,7 +100,7 @@ def healthz():
     with _slock:
         s = dict(_stats)
     share = _card_share()
-    return {"ok": True, "provider": transcribe.PROVIDER, "langs": LANGS, "pieces": s["pieces"], "audio_hours": round(s["audio_s"] / 3600, 2),
+    return {"ok": True, "provider": provider(), "langs": LANGS, "pieces": s["pieces"], "audio_hours": round(s["audio_s"] / 3600, 2),
             "speed": round(s["audio_s"] / s["busy_s"], 1) if s["busy_s"] else None,
             "card_memory": round(share, 2) if share is not None else None}
 
@@ -136,9 +164,13 @@ async def decode(request: Request):
 def main():
     if not TOKEN:
         raise SystemExit("Set PEAKCUT_ASR_TOKEN: the speech machine refuses to start without a shared secret.")
-    for lang in LANGS:                  # fetched if missing, and loaded now, so the first request is not the slow one
+    for lang in LANGS:                  # fetched if missing; loaded below, so the first request is not the slow one
         fetch_model.ensure(lang)
-        transcribe._recognizer(lang)
+    if not load_models() and transcribe.PROVIDER == "cuda":
+        print("The speech models did not go onto the graphics card (the speech library's CUDA part did not load), so "
+              "they decode on the processor. Check the NVIDIA libraries (deploy/gpu/Dockerfile).", flush=True)
+        if os.environ.get("PEAKCUT_ASR_REQUIRE_CUDA") == "1":
+            raise SystemExit(1)
     print(f"Speech machine ready on port {PORT} ({transcribe.PROVIDER}, {', '.join(LANGS)})", flush=True)
     uvicorn.run(app, host=os.environ.get("PEAKCUT_ASR_HOST", "0.0.0.0"), port=PORT, log_level="warning")
 

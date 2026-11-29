@@ -567,6 +567,7 @@ def request_render(jid, cid, changes: dict):
     new.pop("draft", None)
     clip.update(new, status="queued")
     clip.pop("draft", None)
+    clip.pop("stopped", None)
     save(job)
     _q.put(("clip", jid, cid))
 
@@ -743,6 +744,8 @@ def sources_of(creator_id, limit=8) -> list:
 
 def render_one(job, clip, words, audio=None):
     d = Path(job["dir"])
+    if clip.get("stopped"):            # the video already stopped waiting for this clip (a re-make clears this)
+        return
     clip["status"] = "rendering"
     save(job)
     try:
@@ -752,6 +755,7 @@ def render_one(job, clip, words, audio=None):
         if remote and (can_listen() or (isinstance(clip.get("look"), dict) and clip["look"].get("cam"))):
             remote = False
             _fetch_piece(job, clip, audio if audio is not None else [])
+            _stop_if_given_up(clip)
             if clip["status"] == "error":
                 raise RuntimeError(clip["error"])
             clip["status"] = "rendering"
@@ -859,6 +863,7 @@ def render_one(job, clip, words, audio=None):
         local["watermark"] = bool(job.get("watermark"))       # ClipHeist free plan
         out = None
         if remote:
+            asked = time.time()
             try:      # Modal downloads this stretch and renders it; on any trouble the clip is made here instead
                 if extras and extras.get("logo"):
                     raise RuntimeError("this clip's logo is kept on this machine")
@@ -868,8 +873,11 @@ def render_one(job, clip, words, audio=None):
                 job.setdefault("height", m["height"])
                 out = {"file": f"{clip['id']}.mp4", "cover": f"{clip['id']}.jpg", "layout": m["layout"]}
             except Exception as e:  # noqa: BLE001
-                print(f"remote render failed for {clip['id']}, making it here: {safe.friendly(e, 300)}", flush=True)
+                print(f"remote render failed for {clip['id']} after {time.time() - asked:.0f}s, making it here: "
+                      f"{safe.friendly(e, 300)}", flush=True)
+                _stop_if_given_up(clip)
                 _fetch_piece(job, clip, audio if audio is not None else [])
+                _stop_if_given_up(clip)
                 if clip["status"] == "error":
                     raise RuntimeError(clip["error"])
                 off = clip["src_offset"]
@@ -878,6 +886,7 @@ def render_one(job, clip, words, audio=None):
                 near = [dict(w, s=w["s"] - off, e=w["e"] - off) for w in shown]
         if out is None:
             out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
+        _stop_if_given_up(clip)
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
         (d / "clips" / f"{clip['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
@@ -897,6 +906,14 @@ def render_one(job, clip, words, audio=None):
 
 
 CLIP_MINUTES = float(config.env("PEAKCUT_CLIP_MINUTES", "15"))     # the longest one clip may take to make
+LATE = "This clip took too long and was stopped. Open it and press Save and re-make to try again."
+
+
+def _stop_if_given_up(clip):
+    """A clip the video stopped waiting for (_wait_for_clips) stays stopped: its work, still going on in the
+    background, must not bring it back as "rendering" or "done" after the video has finished and been counted."""
+    if clip.get("stopped"):
+        raise RuntimeError(LATE)
 
 
 def _wait_for_clips(job, futures, began, workers):
@@ -904,7 +921,7 @@ def _wait_for_clips(job, futures, began, workers):
     freezes) used to keep the whole video "in progress", and no other clip could be re-made. Now it is marked as
     failed after CLIP_MINUTES and the video finishes with the clips that did work."""
     left, given_up = list(futures), 0
-    late = "This clip took too long and was stopped. Open it and press Save and re-make to try again."
+    late = LATE
     while left:
         still = []
         for f, clip in left:
@@ -914,7 +931,7 @@ def _wait_for_clips(job, futures, began, workers):
             t = began.get(clip["id"])
             if (t and time.time() - t > CLIP_MINUTES * 60) or (not t and given_up >= workers):
                 given_up += 1
-                clip.update(status="error", error=late)
+                clip.update(status="error", error=late, stopped=True)
                 creators.log(job["creator"], f"Clip stopped after {CLIP_MINUTES:g} minutes: {clip.get('title') or clip.get('hook') or clip['id']}")
                 save(job)
                 continue
@@ -1148,6 +1165,8 @@ def _fetch_piece(job, clip, full_audio):
             time.sleep(wait)
             if job.get("cancel_asked"):
                 break
+        if clip.get("stopped"):        # the video stopped waiting for this clip: it stays failed
+            break
         clip.update(status="rendering" if clip.get("status") == "error" else clip.get("status"), error=None)
         _fetch_piece_once(job, clip, full_audio)
         if clip.get("status") != "error":
@@ -1234,14 +1253,15 @@ def _best(candidates: list, n: int, taken=()) -> list:
     return sorted(picked, key=lambda c: c["start"])
 
 
-def _facecam(job) -> list | None:
-    """Where the webcam is in the source: once for the whole video, for every clip of it.
+def _facecam(job, path=None) -> list | None:
+    """Where the webcam is in the source: once for the whole video, for every clip of it. Looked for in `path`
+    (one clip's own stretch of a link: a webcam stays put for the whole stream), else in the whole video.
 
     Only a sure answer is used. A box that is a scoreboard drawn over the game would
     put a picture of a scoreboard in the corner of the clip. One frame is also shown to
     the AI, which tells a person from a game character better than any measurement can;
     what it says is measured again on the picture, so it cannot do any harm."""
-    path = job.get("source_path")
+    path = path or job.get("source_path")
     if not path or not Path(path).is_file():
         return None
     try:
@@ -1251,7 +1271,15 @@ def _facecam(job) -> list | None:
     if not box or box.get("conf") != "high":
         return None
     job["facecam"] = [box["x"], box["y"], box["w"], box["h"]]
+    job["facecam_size"] = list(facecam._size(path))     # its pixels: a clip made at another size is scaled to it
     return job["facecam"]
+
+
+def _mostly_static(clip) -> bool:
+    """Does this clip sit mostly in an ad break or a static screen? Read on the clip's own stretch of the video."""
+    off = clip.get("src_offset", 0.0)
+    inside = quality.static_overlap(clip["start"] - off, clip["end"] - off, quality.static_ranges(clip["src"]))
+    return inside > 0.5 * max(1.0, clip["end"] - clip["start"])
 
 
 def _run_job(job):
@@ -1274,7 +1302,6 @@ def _run_job(job):
     t0 = time.time()
     job.setdefault("started_at", t0)
     notes = []
-    face = False       # where the webcam is in the source, found once; False means not looked for yet
     usage.set_context(job["creator"], job["title"] or src.get("name"))
     resuming = bool(job.pop("resume", False)) and (d / "words.json").is_file()
     # "Clip anyway": the transcript is already written; only the moments are picked again, and the AI must return
@@ -1395,13 +1422,46 @@ def _run_job(job):
 
     began = {}      # clip id -> when work on it started
 
+    face_lock, face_state = threading.Lock(), {}
+
+    def find_face(clip):
+        """The gameplay layout's webcam, looked for once per video in the first file of it there is here: the whole
+        video, or a clip's own stretch. With Modal making the clips, the first clip's stretch is fetched here to look
+        in (that clip is then made here too); the other clips wait for the answer and go to Modal with the box."""
+        with face_lock:
+            if "box" not in face_state:
+                path = clip.get("src") or job.get("source_path")
+                if not path and clip.pop("remote", None):
+                    _fetch_piece(job, clip, audio)
+                    path = clip.get("src") if clip["status"] != "error" else None
+                    if not path:             # not fetched here: Modal still tries, and the next clip looks
+                        clip.update(status="rendering", error=None, remote=True)
+                if not path:
+                    return None
+                face_state["box"] = _facecam(job, path)
+                if not face_state["box"]:
+                    notes.append("No webcam was found in this stream, so its clips show the game across the whole screen.")
+            return face_state["box"]
+
     def make(clip, words_now):
+        if clip.get("stopped"):              # the video stopped waiting before this clip's turn came
+            return
         began[clip["id"]] = time.time()
         if src["type"] == "url" and (pieces or not whole_video()):
-            if remote_render.enabled():
+            # Modal makes it, unless ad breaks are skipped: that is checked on the clip's stretch, here
+            if remote_render.enabled() and not config.SKIP_STATIC:
                 clip["remote"] = True        # fetched and rendered on Modal in render_one
             else:
                 _fetch_piece(job, clip, audio)
+        if clip.get("layout") == "gameplay" and not clip.get("facecam") and clip["status"] != "error":
+            box = find_face(clip)
+            if box:
+                clip["facecam"] = box
+        if config.SKIP_STATIC and clip.get("src") and clip["status"] != "error" and _mostly_static(clip):
+            clip.update(status="dropped", error=None)
+            notes.append(f"A clip from {round(clip['start'])}s was left out: it sat in an ad break or a static screen.")
+            save(job)
+            return
         if clip["status"] != "error" and clip.get("captions", True) and (yt_model or windows):
             # The clip was found with YouTube's transcript, or with only parts of the audio transcribed. What is
             # shown on screen comes from our own model, run on just this clip: full punctuation, nothing blanked
@@ -1494,9 +1554,6 @@ def _run_job(job):
             else:
                 heard[i] = ahead.submit(ctx.bind(transcribe.transcribe), audio[a_:b_], tp, speech)
 
-    # The ad breaks and static screens of the whole video, found once. It reads the video end to end,
-    # so it is done here rather than for each clip, and only when asked for.
-    statics = quality.static_ranges(job.get("source_path") or "") if config.SKIP_STATIC else []
     for bi, (a, b) in enumerate(blocks):
         if bi < done_blocks:
             continue                      # transcribed and checked by the AI before the restart
@@ -1535,24 +1592,26 @@ def _run_job(job):
         model = ai.get("model") or model
         if ai.get("note"):
             notes.append(ai["note"])
-        if found and statics:
-            # A commercial or a "be right back" slate is not a clip. Any clip that sits mostly inside one
-            # is dropped.
-            keep = []
-            for c in found:
-                a_s, b_s = c["start"] + shift, c["end"] + shift
-                inside = quality.static_overlap(a_s, b_s, statics)
-                if inside > 0.5 * max(1.0, b_s - a_s):
-                    notes.append(f"A clip from {round(a_s)}s was left out: it sat in an ad break or a static screen.")
-                else:
-                    keep.append(c)
-            found = keep
         for c in found:
             c.update(start=round(c["start"] + shift, 2), end=round(c["end"] + shift, 2))
             job.setdefault("candidates", []).append(c)
         job["ai"] = {"model": model, "tokens": tokens, "note": "", "log": notes[-5:]}
         job["done_blocks"] = bi + 1       # a restart from here on carries on with the next part
         save(job)
+    # A commercial or a "be right back" slate is not a clip: any moment that sits mostly inside one is left out
+    # (only when asked for). The whole video is read end to end once, when it is all here: an upload, or a shorter
+    # link downloaded whole. A clip made from its own stretch of a link is checked on that stretch instead (make()).
+    whole = None
+    if config.SKIP_STATIC and job.get("candidates"):
+        whole = job.get("source_path") if src["type"] != "url" else None if pieces else whole_video()
+    if whole:
+        statics, keep = quality.static_ranges(whole), []
+        for c in job["candidates"]:
+            if quality.static_overlap(c["start"], c["end"], statics) > 0.5 * max(1.0, c["end"] - c["start"]):
+                notes.append(f"A clip from {round(c['start'])}s was left out: it sat in an ad break or a static screen.")
+            else:
+                keep.append(c)
+        job["candidates"] = keep
     best = _best(job.get("candidates") or [], int(o["max_clips"]) - len(job["clips"]), job["clips"])
     if best:
         _set(job, stage=f"Rendering {len(best)} clips", step=5)
@@ -1567,12 +1626,7 @@ def _run_job(job):
             c["description"], c["fixed_description"] = o["description_text"], True
         else:                          # no description of their own: 3 to 5 fitting hashtags go at the end of the AI's
             hashtags.apply(c, words, job["title"], job["uploader"], game)
-        # Only the gameplay layout uses a webcam, so it is only looked for then, and only once: a
-        # stream with no webcam is not looked for again on every clip of it.
-        if o["layout"] == "gameplay" and face is False:
-            face = _facecam(job)
-        if face:
-            c["facecam"] = face
+        # Only the gameplay layout uses a webcam: make() looks for it once, for every clip of the video.
         job["clips"].append(c)
         futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
     job["candidates"] = []
@@ -1646,6 +1700,7 @@ def _worker(quick_only=False):
                 _run_job(job)
             else:
                 clip = next(c for c in job["clips"] if c["id"] == cid)
+                clip.pop("stopped", None)       # made again on purpose: a clip stopped for taking too long gets a new try
                 try:
                     words = json.loads((Path(job["dir"]) / "words.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
