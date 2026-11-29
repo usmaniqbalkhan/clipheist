@@ -482,6 +482,11 @@ class Session:
             got = self._follow(self.part)
             fails = 0 if got > SR * 2 * 20 else fails + 1
             if fails >= 3:
+                if self.samples == 0 and not self.stop_flag.is_set():
+                    # the stream is on, yet ffmpeg could not read a second of it three times: that is a failure to
+                    # say, not "Stream ended" with nothing recorded (ffmpeg.log next to the buffer says why)
+                    self.job["error"] = "Could not start recording: the stream was found, but its video could not be read."
+                    _start_failed(ctx.uid_or_none(), url)
                 break
             self.stop_flag.wait(3)
 
@@ -724,7 +729,10 @@ class Session:
         else:
             now = self.t_done
             ws = max(0.0, now - max(every, 3) * 60 - 90)  # each check overlaps the last by 90 s, so nothing falls between
-        self.last_check = self.t_done
+            # Only a scheduled check moves the schedule on. Jump and "clip" checks come on top of it: when they set
+            # this too, a loud stream (a jump every minute or so) never had its scheduled check, and the AI only
+            # ever saw the 50 s around each jump.
+            self.last_check = self.t_done
         win = [w for w in self.words if ws <= w["s"] <= now]
         # clips that count towards the hour's limit: ones the AI picked that were made or are being made (a clip that
         # failed, was left out or was cancelled doesn't use up the hour)
@@ -844,7 +852,30 @@ class Session:
                 c["reason"] = req["why"]
             self._add_clip(c)
 
+    def room(self) -> bool:
+        """ClipHeist: is there a clip left on the balance for one more clip of this recording? Each clip comes off
+        the balance when it is ready (credits.on_clip), so the clips still being made, and the Clip-now requests
+        waiting, in all of this person's recordings, are counted as spent already. True when the balance is
+        unlimited, or can't be read just now (a billing hiccup never costs a clip)."""
+        from . import credits
+        try:
+            p = credits.profile(self.job["user"])
+        except Exception:  # noqa: BLE001
+            return True
+        if p.get("unlimited"):
+            return True
+        mine = [x for x in list(SESSIONS.values()) if x.job.get("user") == self.job.get("user") and not x.finished]
+        owed = sum(len(x.manual) + sum(1 for k in list(x.job.get("clips", []))
+                                       if k.get("status") in ("queued", "rendering") and not k.get("version")) for x in mine)
+        return int(p.get("left") or 0) - owed > 0
+
     def _add_clip(self, c):
+        if not self.room():
+            # out of clips: this one would come off a balance that is already used up, so it isn't made
+            self._verdict({"t": round(c.get("end") or self.t_done), "transcript": c.get("score") or None, "reaction": None,
+                           "trigger": c.get("reason")}, "Not clipped: you're out of clips")
+            creators.log(self.job["creator"], "Clip skipped: you're out of clips")
+            return
         self.n += 1
         c.update(id=f"clip{self.n:03d}", style=self.settings["style"], layout=self.settings["layout"],
                  captions=self.job["options"].get("captions", True), status="queued", version=0, made_at=time.time())
@@ -1302,6 +1333,21 @@ def start_session(creator: dict, url=None, watermark=False) -> dict:
     return job
 
 
+def records_link(url: str, options=None) -> bool:
+    """ClipHeist: should a pasted link that yt-dlp says is live be recorded as it happens? Only a channel's own
+    link (Twitch, Kick), or a YouTube link of a broadcast on air, and only with no part of it chosen. A Twitch
+    or Kick past-broadcast link (twitch.tv/videos/123) is live while the stream still runs, but it is a video with
+    a start: it is downloaded like one, the chosen part of it included."""
+    o = options if isinstance(options, dict) else {}
+    if o.get("range_start") or o.get("range_end"):
+        return False
+    from . import profiles
+    plat = profiles.platform_of(url).lower()
+    if plat == "youtube":
+        return True
+    return plat in ("twitch", "kick") and bool(re.match(r"^https://(www\.twitch\.tv|kick\.com)/[\w\-]+$", creators.channel_link(url)))
+
+
 def start_from_link(url: str, meta: dict, watermark=False) -> dict:
     """ClipHeist: a link pasted into "add a video" that is a stream on air right now. It has no end, so it can't be
     downloaded like a video: it is recorded and clipped as it happens. The recording is filed under the streamer's
@@ -1309,6 +1355,9 @@ def start_from_link(url: str, meta: dict, watermark=False) -> dict:
     one already running, when that channel is being recorded). `meta` is media.info() for the link."""
     from . import profiles
     plat = profiles.platform_of(url).lower()
+    if not records_link(url):
+        raise ValueError("Only a channel's own link can be recorded live. Paste the streamer's channel link, or add "
+                         "them under Streamers and press Start recording.")
     # a Twitch or Kick link is the channel itself; a YouTube link names one broadcast, and yt-dlp says whose it is
     link = creators.channel_link(meta.get("channel_url") or "" if plat == "youtube" else url)
     if plat not in creators.PLATFORMS or not re.match(r"^https?://[^/]+\.[^/]+/.", link + "/"):
@@ -1367,12 +1416,38 @@ def check_now(cid):
     threading.Thread(target=run, daemon=True).start()
 
 
+_broke_noted: dict = {}       # (user id, creator id) -> True once "out of clips" is in that streamer's log
+
+
+def _cant_pay() -> str:
+    """ClipHeist: why auto-record may not start a recording for this user now ('' when it may). start_session
+    checks the same and says it to someone pressing Start; auto-record asks first, so it neither looks the stream
+    up nor logs a failure every two minutes while the balance is empty."""
+    from . import credits
+    try:
+        bal = credits.profile()
+    except Exception:  # noqa: BLE001 - start_session says it, and the usual back-off applies
+        return ""
+    if bal.get("unlimited"):
+        return ""
+    if bal.get("missing"):
+        return "sign in once on the ClipHeist website with this Google account to get your free clips"
+    return "you're out of clips" if int(bal.get("left") or 0) <= 0 else ""
+
+
 def _watch_one(c):
     """Start recording this auto-record creator if they are live on any of their channels."""
     from . import profiles
     try:
         if c["id"] in RESUMING or active_for(c["id"]) or len(active_mine()) >= config.MAX_LIVE_PER_USER:
             return
+        why, key = _cant_pay(), (ctx.uid(), c["id"])
+        if why:
+            if not _broke_noted.get(key):         # said once, not every round
+                _broke_noted[key] = True
+                creators.log(c["id"], f"Auto-record paused: {why}. It starts again by itself when you have clips.")
+            return
+        _broke_noted.pop(key, None)
         # the chosen channel first, then their other platforms
         urls = [c["channel"]] + [u for u in c.get("channels", {}).values() if u != c["channel"]]
         if c.get("skip_stream"):

@@ -1306,13 +1306,19 @@ def _run_job(job):
             raise RuntimeError("That link is a channel or playlist, not a single video. Paste the link of one video.")
         if ((o["range_end"] or meta["duration"]) - (o["range_start"] or 0)) > config.MAX_VIDEO_HOURS * 3600:
             raise RuntimeError(f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options.")
-        if meta["is_live"]:
+        from . import live
+        if meta["is_live"] and live.records_link(src["url"], o):
             # ClipHeist: a stream that is on air has no end, so it can't be downloaded like a video. It is recorded
             # and clipped as it happens instead, and this card gives way to the recording. (When that can't start,
             # the reason is shown here: no clips left, too many recordings at once, and so on.)
-            from . import live
             rec = live.start_from_link(src["url"], meta, watermark=bool(job.get("watermark")))
             raise HandedOver(rec["id"])
+        if meta["is_live"] and live.records_link(src["url"]):
+            # the stream itself, with a part chosen: a part of what is still happening can't be fetched. (A past
+            # broadcast link, twitch.tv/videos/..., is live too while the stream runs, but it has a start: its
+            # chosen part is downloaded below like any video's.)
+            raise RuntimeError("This stream is on air right now, so a part of it can't be chosen. Clear From and To "
+                               "under Options to record and clip it as it happens.")
         _set(job, title=meta["title"], uploader=meta["uploader"], duration=meta["duration"], stage="Downloading the stream", step=2, progress=0.03)
         if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
             _set(job, thumb=True)
