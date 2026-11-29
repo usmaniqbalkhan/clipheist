@@ -95,6 +95,10 @@ def _startup():
         except OSError:
             pass
     render.install_fonts()
+    if _site_login() and not SITE:
+        print("WARNING: sign-in is on the website (SUPABASE_URL is set) but CLIPHEIST_SITE is not. Signed-out people "
+              "are sent to the admins' sign-in page and the clip balance is hidden. Set CLIPHEIST_SITE in backend/.env, "
+              "e.g. CLIPHEIST_SITE=https://clipheist-beta.vercel.app", flush=True)
     from . import credits
     if credits.on_clip not in jobs.on_clip_ready:
         jobs.on_clip_ready.append(credits.on_clip)      # ClipHeist: a live recording's clips are charged one by one
@@ -615,7 +619,8 @@ def favicon():
 @app.get("/api/public")
 def public_config():
     from . import mailer
-    return {"google": auth.google_ready(), "mail": mailer.ready(), "verify_email": config.VERIFY_EMAIL}
+    return {"google": auth.google_ready(), "mail": mailer.ready(), "verify_email": config.VERIFY_EMAIL,
+            "site_login": _site_login()}     # sign-in is on the website: the sign-in page here is for admins only
 
 
 def _signed_in(request: Request, user, first: bool, redirect=None):
@@ -728,6 +733,9 @@ def me(request: Request):
 def change_password(request: Request, body: dict = Body(...)):
     if not _me(request):
         raise HTTPException(401, "Please sign in.")
+    if _site_login() and not _me(request).is_admin:
+        # everyone else signs in with Google on the website, so a password set here could never be used
+        raise HTTPException(403, "You sign in with Google on the website, so there is no password to set here.")
     try:
         auth.throttle("pw:" + _me(request).id, 6, 600)
         auth.change_password(_me(request).id, str(body.get("current", "")), str(body.get("new", "")),
@@ -774,7 +782,7 @@ def status(request: Request):
     from . import notices
     from . import updates
     me_ = _me(request)
-    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "site": SITE, "ai": usage.brief(), "credits": _safe_credits(), "unread": notices.unread(),
+    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "site": SITE, "site_login": _site_login(), "ai": usage.brief(), "credits": _safe_credits(), "unread": notices.unread(),
             "tour": not accounts.settings()["tour_done"], "ask_rating": _ask_rating(),
             "youtube": accounts.youtube_ready(), "connect": {p: accounts.can_connect(p) and (accounts.app_open(p) or bool(getattr(me_, "is_admin", False))) for p in accounts.PLATFORM_NAMES}, "open": {p: accounts.can_connect(p) and accounts.app_open(p) for p in accounts.PLATFORM_NAMES}, "max_upload_mb": config.MAX_UPLOAD_MB, "upload_part_mb": config.UPLOAD_PART_MB, "max_batch": config.MAX_ACTIVE_JOBS_PER_USER,
             "styles": {k: v["label"] for k, v in render.STYLES.items()}, "layouts": render.LAYOUTS, "speech": _speech_brief(),

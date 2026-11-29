@@ -2,12 +2,15 @@
 spend their clips; the hand-off from the website answers clearly; and nothing people see names the previous owner's
 domain. Runs against the code directly with its own empty data folder; Supabase, Google and email are replaced,
 so nothing outside it is touched."""
+import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-sitesignin-")
@@ -28,7 +31,7 @@ import sqlalchemy as sa  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from studio import auth, config, credits, ctx, db, mailer, remote_render, render, server  # noqa: E402
+from studio import auth, config, credits, ctx, db, jobs, mailer, remote_render, render, server  # noqa: E402
 
 db.init()
 fails = []
@@ -88,6 +91,13 @@ with db.engine.begin() as c:
 auth.forget(boss.id)
 r = anon.post("/api/auth/login", json={"email": "boss@example.com", "password": "adminpass123"}, headers=ORIGIN)
 check("an admin still signs in with a password (/login?direct=1)", (r.status_code, "peakcut_session" in r.headers.get("set-cookie", "")), (200, True))
+r = anon.post("/api/auth/password", json={"current": "adminpass123", "new": "adminpass456"}, headers=ORIGIN)
+check("...and can still change it", r.status_code, 200)
+check("the app's pages are told sign-in is on the website", (anon.get("/api/public").json().get("site_login"),
+                                                             anon.get("/api/status").json().get("site_login")), (True, True))
+auth_page = client().get("/login?direct=1").text
+check("the admins' sign-in page drops sign-up when sign-in is on the website",
+      ("p.site_login" in auth_page, 'location.replace("/login?direct=1")' in auth_page), (True, True))
 check("the admins' sign-in page is still there", client().get("/login?direct=1").status_code, 200)
 
 anon.post("/api/auth/forgot", json={"email": "customer@example.com"}, headers=ORIGIN)
@@ -120,6 +130,22 @@ r = anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN
 check("Supabase unreachable: a friendly 503, not a 500", (r.status_code, "Try again" in r.json().get("detail", "")), (503, True))
 supa((502, {"msg": "bad gateway"}))
 check("Supabase answering 5xx: also 503", anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN).status_code, 503)
+supa((429, {"msg": "rate limited"}))
+r = anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN)
+check("Supabase rate limiting: 503 'try again', not 'expired'", (r.status_code, "Try again" in r.json().get("detail", "")), (503, True))
+# a confirmed Supabase user made with an email and password (no Google): it has not proven the address is theirs
+supa((200, {"email": "customer@example.com", "email_confirmed_at": "2026-11-20",
+            "identities": [{"provider": "email", "identity_data": {"sub": "e-999", "email": "customer@example.com"}}]}))
+r = anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN)
+check("a website user without Google is refused",
+      (r.status_code, r.json().get("detail"), "peakcut_session" in r.headers.get("set-cookie", "")),
+      (401, "Sign in with Google on the website.", False))
+check("...and the customer's account is left as it was", auth.get_user(squat.id).google_sub, None)
+supa((200, {"email": "stranger@example.com", "email_confirmed_at": "2026-11-20", "identities": []}))
+anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN)
+with db.engine.connect() as c:
+    check("...and no account is made for a new address either",
+          c.execute(sa.select(db.users).where(db.users.c.email == "stranger@example.com")).first(), None)
 supa((401, {"msg": "bad jwt"}))
 check("a token Supabase rejects: 401 'sign in again'", anon.post("/api/auth/supabase", json={"access_token": "tok"}, headers=ORIGIN).json().get("detail"), "That sign-in has expired. Sign in again.")
 supa((200, {"email": "customer@example.com", "email_confirmed_at": "2026-11-20",
@@ -130,6 +156,9 @@ check("the real owner signs in through the website", (r.status_code, "peakcut_se
 me = auth.get_user(squat.id)
 check("...the password set without proving the email is dropped", (me.google_sub, me.password_hash), ("g-123", None))
 check("...and their clips are theirs", credits.profile(me.id, fresh=True)["left"], 150)
+r = sso.post("/api/auth/password", json={"new": "somepass12345"}, headers=ORIGIN)
+check("someone who signs in on the website can't set a password here (it could never be used)", r.status_code, 403)
+check("...and none is set", auth.get_user(me.id).password_hash, None)
 st = sso.get("/api/status").json()
 check("the app is told the website's address (for its links)", st.get("site"), SITE)
 check("no link to the upstream author's Instagram or GitHub", st.get("links"), {"repo": "", "follow": ""})
@@ -176,6 +205,72 @@ if shutil.which("ffmpeg"):
     check("a free clip with a mark made of quotes, colons and % renders", (tmp / "out" / out["file"]).is_file(), True)
     shutil.rmtree(tmp, ignore_errors=True)
 check("the render code no longer names the old domain", OLD in Path(render.__file__).read_text(), False)
+with patch.object(render, "_render_in", return_value={"file": "a.mp4"}):
+    got = render.render_clip(Path("x.mp4"), Path(os.environ["PEAKCUT_DATA"]) / "o", "a", {"start": 0, "end": 5, "watermark": True}, [], 1920, 1080)
+    check("a made clip records the words drawn on it", got.get("mark"), "ClipHeist")
+    got = render.render_clip(Path("x.mp4"), Path(os.environ["PEAKCUT_DATA"]) / "o", "a", {"start": 0, "end": 5}, [], 1920, 1080)
+    check("...and a paid clip records none", got.get("mark"), "")
+
+
+# a Modal clip maker deployed before the mark's words were sent draws the old domain: such a clip is made here
+def modal_answer(meta):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("meta.json", json.dumps(meta))
+        z.writestr("c9.mp4", b"video")
+    return lambda *a, **k: httpx.Response(200, content=buf.getvalue(), request=httpx.Request("POST", "https://m.example.test"))
+
+
+rjob = {"dir": tempfile.mkdtemp(prefix="pc-rr-"), "duration": 100, "options": {"quality": 720}, "source": {"url": "https://example.test/v"}}
+rclip = {"id": "c9", "start": 20, "end": 40}
+old_meta = {"offset": 12, "src_end": 48, "start": 20, "end": 40, "width": 1280, "height": 720, "layout": "zoom"}
+with patch.object(remote_render.httpx, "post", modal_answer(old_meta)):
+    try:
+        remote_render.cut(rjob, rclip, [], None, {"watermark": True, "watermark_text": "ClipHeist"})
+        stale = "no error"
+    except RuntimeError as e:
+        stale = str(e)
+    check("an out-of-date Modal clip maker is not used for a free clip (it would draw the old mark)", "out of date" in stale, True)
+    check("...and nothing it sent is kept", (Path(rjob["dir"]) / "clips" / "c9.mp4").exists(), False)
+    check("...a paid clip (no mark) still uses it", remote_render.cut(rjob, rclip, [], None, {"watermark": False}).get("layout"), "zoom")
+with patch.object(remote_render.httpx, "post", modal_answer(dict(old_meta, mark="ClipHeist"))):
+    check("a current Modal clip maker says which mark it drew",
+          remote_render.cut(rjob, rclip, [], None, {"watermark": True, "watermark_text": "ClipHeist"}).get("mark"), "ClipHeist")
+
+# "same link, made once": free clips made before the new mark are never handed to anyone again
+LINK = "https://www.youtube.com/watch?v=abcdefghijk"
+jd = Path(tempfile.mkdtemp(prefix="pc-reuse-"))
+(jd / "c1.mp4").write_bytes(b"x")
+
+
+def done_job(jid, watermark, mark=None):
+    c = {"id": "c1", "status": "done", "src": str(jd / "c1.mp4"), "score": 5, "start": 0, "end": 20}
+    if mark is not None:
+        c["mark"] = mark
+    with jobs._lock:
+        jobs._jobs[jid] = {"id": jid, "status": "done", "kind": "video", "source": {"type": "url", "url": LINK}, "dir": str(jd),
+                           "options": {**jobs.DEFAULTS, **jobs.clean_options({})}, "watermark": watermark, "clips": [c]}
+
+
+done_job("old-free", True)                       # made before this fix: no record of its mark (it says the old domain)
+done_job("old-free-2", True, "clipheist.site")
+check("a free clip with an old mark is not reused for a free user", jobs.find_ready(LINK, {}, watermark=True), None)
+done_job("old-paid", False)
+check("...while a paid clip is still reused for a paying user", (jobs.find_ready(LINK, {}, watermark=False) or [{}])[0].get("id"), "old-paid")
+done_job("new-free", True, "ClipHeist")
+found = jobs.find_ready(LINK, {}, watermark=True)
+check("a free clip with today's mark is reused", (found or [{}])[0].get("id"), "new-free")
+check("...and the copy keeps the record of its mark", [c.get("mark") for c in found[1]], ["ClipHeist"])
+for jid in ("old-free", "old-free-2", "old-paid", "new-free"):
+    jobs._jobs.pop(jid, None)
+
+# without the website's address the server says so when it starts
+saved_site, server.SITE = server.SITE, ""
+out = io.StringIO()
+with patch.object(render, "install_fonts"), patch("sys.stdout", out):
+    server._startup()
+server.SITE = saved_site
+check("sign-in on the website without CLIPHEIST_SITE: a warning at start", "CLIPHEIST_SITE" in out.getvalue(), True)
 
 # ---- pages
 page = anon.get("/sso").text

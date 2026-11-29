@@ -153,6 +153,11 @@ if (qs.get("confirm")) fail("Confirm your email first. Sign in and we'll send yo
 if (qs.get("verified")) { const n = document.createElement("div"); n.className = "note"; n.textContent = "Email confirmed. Sign in to start clipping."; $("f").prepend(n); }
 const checkEmail = mail => { $("ckmail").textContent = mail || "your email"; $("formside").hidden = true; $("check").classList.add("on"); $("h").hidden = $("p").hidden = true; };
 fetch("/api/public").then(r => r.json()).then(p => {
+  if (p.site_login) {    // accounts are made on the website: this page is only the admins' password sign-in
+    if (up) { location.replace("/login?direct=1"); return; }
+    $("swap").hidden = true;
+    $("p").textContent = "For admins. Everyone else signs in with Google on the website.";
+  }
   if (p.google) { $("google").hidden = false; $("or").hidden = false; }
 }).catch(() => {});
 $("f").addEventListener("submit", async e => {

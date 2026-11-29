@@ -15,8 +15,11 @@
 > `16.179.102.203`, address https://app.16-179-102-203.sslip.io (a free name that points at that IP, until there is
 > a domain). SSH: `ssh -i ~/.ssh/clipheist_aws ubuntu@16.179.102.203` (port 22 is open only to the owner's IP: change
 > the rule in security group `clipheist-app` when that IP changes). App folder `~/clipheist/backend`, settings in
-> its `.env`. Update: `cd ~/clipheist && git pull && cd backend && sudo docker compose up -d --build`, or from this Mac
-> `bash backend/deploy/push_aws.sh` after pushing main (`backend/deploy/ship.sh` commits, pushes and runs it).
+> its `.env`, which must have `CLIPHEIST_SITE=https://clipheist-beta.vercel.app` (the website's address, no default:
+> without it signed-out people land on the admins' sign-in page, the clip balance is hidden, and the app logs a
+> WARNING at start). Update: `cd ~/clipheist && git pull && cd backend && sudo docker compose up -d --build`, or from this Mac
+> `bash backend/deploy/push_aws.sh` after pushing main (`backend/deploy/ship.sh` commits, pushes, runs it and then
+> redeploys the Modal clip maker, `deploy/modal_render.py`, so its free-plan watermark matches the server's).
 > First admin: sign in once, then `sudo docker compose exec app python -m studio.admin grant <your email>`.
 > With a real domain: point it at the IP, set `PEAKCUT_DOMAIN` in the server's `.env`, `VITE_APP_URL` in Vercel, and
 > add `https://<domain>/auth/google/callback` to the Google client's redirect URIs.

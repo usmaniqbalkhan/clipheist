@@ -53,6 +53,10 @@ def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = N
         raise RuntimeError(f"Modal clip maker said {r.status_code}: {r.text[-300:]}")
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
         meta = json.loads(z.read("meta.json"))
+        if local.get("watermark") and "mark" not in meta:
+            # a clip maker deployed before the mark's words were sent with each clip draws its own old words
+            # (the previous owner's domain): this clip is made here instead, until deploy/modal_render.py is redeployed
+            raise RuntimeError("the Modal clip maker is out of date (it draws an old watermark)")
         for n in z.namelist():
             if n != "meta.json":
                 (d / n).write_bytes(z.read(n))

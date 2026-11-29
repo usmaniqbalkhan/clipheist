@@ -5684,7 +5684,7 @@ document.addEventListener("change", async e => {
 const setTabs = () => [
   ...(S.status.user?.is_admin ? [["ai", "AI", "bolt", "Your AI service, model and key"]] : []),
   ...(S.status.accounts === false ? [] : [["profile", "Profile", "user", "Your name, email and how you sign in"],
-                                          ["security", "Security", "lock", "Password and signing out"]]),
+                                          ["security", "Security", "lock", S.status.site_login && !S.status.user?.is_admin ? "Signing out and your account" : "Password and signing out"]]),
   ["apps", "Connected apps", "plug", "Where your clips get posted"],
   ...(S.status.user?.is_admin ? [["speech", "Speech models", "chat", "The languages ClipHeist can hear"],
                                  ["storage", "Storage", "folder", "Where videos and clips are kept"]] : [])];
@@ -5742,11 +5742,13 @@ async function drawSettings() {
         ${me.google ? `<p class="sub">Your name and picture come from your Google account.</p>` : ""}</section>`;
     }
     if (tab === "security") {
-      body.innerHTML = `<section class="set-sec"><h2>Password</h2><p class="help">${me.has_password ? "Change the password you use to sign in. Other devices are signed out when you do." : me.google ? "You sign in with Google. You can also set a password, to sign in with your email." : ""}</p>
+      // with sign-in on the website, only admins sign in with a password here (everyone else uses Google there)
+      const pwOk = me.is_admin || !S.status.site_login;
+      body.innerHTML = `${pwOk ? `<section class="set-sec"><h2>Password</h2><p class="help">${me.has_password ? "Change the password you use to sign in. Other devices are signed out when you do." : me.google ? "You sign in with Google. You can also set a password, to sign in with your email." : ""}</p>
           <div class="fields narrow">${me.has_password ? `<label class="f">Current password<input id="pw_cur" type="password" autocomplete="current-password"></label>` : ""}
             <label class="f">${me.has_password ? "New password" : "Password"}<input id="pw_new" type="password" autocomplete="new-password" placeholder="At least 8 characters"></label></div>
           <div class="row" style="margin-top:14px"><button class="btn primary" data-act="pwsave">${me.has_password ? "Change password" : "Set password"}</button>
-            ${me.has_password ? `<a class="btn ghost" href="/reset">Forgot it?</a>` : ""}</div></section>
+            ${me.has_password ? `<a class="btn ghost" href="/reset">Forgot it?</a>` : ""}</div></section>` : ""}
         <section class="set-sec"><h2>Sessions</h2><p class="help">Sign out on this device.</p>
           <button class="btn" data-act="logout">${ic("signout")}Sign out</button></section>
         <section class="set-sec"><h2 style="color:var(--bad)">Delete account</h2><p class="help">Removes your account and everything in it for good: creators, recordings, videos, clips and history.</p>

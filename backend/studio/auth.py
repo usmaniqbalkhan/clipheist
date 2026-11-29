@@ -425,7 +425,7 @@ def supabase_finish(access_token: str):
         r = httpx.get(url + "/auth/v1/user", timeout=15, headers={"apikey": key, "Authorization": f"Bearer {access_token}"})
     except httpx.HTTPError as e:        # Supabase down, slow or not found: not the person's fault
         raise SignInUnavailable(busy) from e
-    if r.status_code >= 500:
+    if r.status_code >= 500 or r.status_code == 429:    # Supabase down or rate limited: try again soon
         raise SignInUnavailable(busy)
     if r.status_code != 200:
         raise AuthError("That sign-in has expired. Sign in again.")
@@ -437,11 +437,15 @@ def supabase_finish(access_token: str):
     if not email or not (info.get("email_confirmed_at") or info.get("confirmed_at")):
         raise AuthError("Your email address is not confirmed yet.")
     meta = info.get("user_metadata") or {}
+    # The website signs in with Google only. A Supabase user made some other way (an email and password, say) has
+    # not proven it owns the address, so it never opens that person's account or spends their clips.
     google = next((i for i in info.get("identities") or [] if i.get("provider") == "google"), None)
     sub = str((google or {}).get("identity_data", {}).get("sub") or (google or {}).get("id") or "") or None
+    if not sub:
+        raise AuthError("Sign in with Google on the website.")
     name, pic = meta.get("full_name") or meta.get("name") or "", meta.get("avatar_url") or meta.get("picture") or ""
     with db.engine.begin() as c:
-        cond = db.users.c.email == email if not sub else sa.or_(db.users.c.google_sub == sub, db.users.c.email == email)
+        cond = sa.or_(db.users.c.google_sub == sub, db.users.c.email == email)
         u = c.execute(sa.select(db.users).where(cond)).first()
         if u and not u.google_sub and sub:
             # same rule as a Google sign-in: a password set without proving the email is dropped

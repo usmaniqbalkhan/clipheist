@@ -634,6 +634,11 @@ _qsv_ok = None
 RENDER_SECONDS = 600      # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
+def mark_text(sent=None) -> str:
+    """The free plan's words on a clip: the ones sent with it, else this server's (CLIPHEIST_WATERMARK)."""
+    return str(sent or config.WATERMARK)[:60]
+
+
 def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, src_w: int, src_h: int, extras: dict = None) -> dict:
     """Writes <name>.mp4, <name>.jpg and <name>.ass into out_dir. Returns file names.
     extras: what the creator's campaign puts on every clip: {"logo": {"path", "pos", "size"}, "note": "a fixed line",
@@ -676,10 +681,10 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
         # The title and description are also written into the file itself, for any place that reads them from it.
         meta = {"title": clip.get("title") or "", "description": clip.get("description") or "", "comment": clip.get("description") or ""}
         # the free plan's mark: its words come with the clip (so the Modal clip maker uses this server's setting)
-        mark = (str(clip.get("watermark_text") or config.WATERMARK)[:60] if clip.get("watermark") else "")
+        mark = mark_text(clip.get("watermark_text")) if clip.get("watermark") else ""
         got = _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, look, cam, crop, face, info, extras, meta,
                          watermark=mark)
-        return dict(got, layout=layout)
+        return dict(got, layout=layout, mark=mark)      # the words drawn on it ("" for none), kept with the clip
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
