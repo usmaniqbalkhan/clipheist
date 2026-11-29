@@ -21,6 +21,13 @@ export function useCountdown(target) {
   return { d: pad(d), h: pad(h), m: pad(m), s: pad(s), over: target - now <= 0 };
 }
 
+// The launch deal is still on. <DealOnly> shows its children only then (or `otherwise` once it has ended); being
+// its own small component, only it redraws every second, not the whole page around it.
+export const useDealOn = () => !useCountdown(DEAL_ENDS).over;
+export function DealOnly({ children, otherwise = null }) {
+  return useDealOn() ? children : otherwise;
+}
+
 // "02d 14h 22m 08s", or "Out now" once the moment has passed.
 export function CountdownText({ target = GTA_LAUNCH, overText = 'Out now', className }) {
   const c = useCountdown(target);

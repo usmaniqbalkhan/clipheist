@@ -5,7 +5,7 @@ import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
 import SceneImg from '../components/SceneImg.jsx';
 import ClipVideo from '../components/ClipVideo.jsx';
-import { CountdownText } from '../components/Countdown.jsx';
+import { CountdownText, DealOnly } from '../components/Countdown.jsx';
 import { SmoothAnchors } from '../components/useSmoothAnchors.js';
 import { initLandingMotion } from '../lib/landingMotion.js';
 import { useAuth } from '../components/AuthContext.jsx';
@@ -114,7 +114,7 @@ export default function Landing() {
                   </a>
                 </div>
               </div>
-              <div className="animate-on-load"><div className="hero-perks"><span><i></i>Early access</span><span><i></i>Launch discount</span><span><i></i>Free to join</span></div></div>
+              <div className="animate-on-load"><div className="hero-perks"><span><i></i>Early access</span><DealOnly><span><i></i>Launch discount</span></DealOnly><span><i></i>Free to join</span></div></div>
             </div>
           </div>
         </div>
@@ -364,7 +364,7 @@ export default function Landing() {
                 <div className="testimonial-item"><div><h3>Where do the clips get posted?</h3><p>ClipHeist posts them straight to TikTok, YouTube Shorts and Instagram Reels.</p></div><div className="testimonial-user-holder"><div className="testimonial-user">04</div><div className="testimonial-content"><div className="paragraph-title">Platforms</div><p className="no-margins">Shorts, Reels, TikTok</p></div></div></div>
                 <div className="testimonial-item"><div><h3>Can I try it free?</h3><p>Yes. Sign in with Google and get 3 free clips (small watermark). No card needed.</p></div><div className="testimonial-user-holder"><div className="testimonial-user">05</div><div className="testimonial-content"><div className="paragraph-title">Free trial</div><p className="no-margins">3 clips, no card</p></div></div></div>
                 <div className="testimonial-item"><div><h3>Is it open now?</h3><p>Yes. GTA 6 is out (19 November 2026) and ClipHeist is open. Sign in with Google, paste a stream link and get your clips in minutes.</p></div><div className="testimonial-user-holder"><div className="testimonial-user">06</div><div className="testimonial-content"><div className="paragraph-title">Timing</div><p className="no-margins">GTA 6 launch</p></div></div></div>
-                <div className="testimonial-item"><div><h3>How much will it cost?</h3><p>There are three plans. See the <Link to="/pricing" style={{textDecoration: 'underline'}}>pricing page</Link>. Launch price is 40% off until Sunday 22 November.</p></div><div className="testimonial-user-holder"><div className="testimonial-user">07</div><div className="testimonial-content"><div className="paragraph-title">Pricing</div><p className="no-margins">Three plans</p></div></div></div>
+                <div className="testimonial-item"><div><h3>How much will it cost?</h3><p>There are three plans. See the <Link to="/pricing" style={{textDecoration: 'underline'}}>pricing page</Link>.<DealOnly> Launch price is 40% off until Sunday 22 November.</DealOnly></p></div><div className="testimonial-user-holder"><div className="testimonial-user">07</div><div className="testimonial-content"><div className="paragraph-title">Pricing</div><p className="no-margins">Three plans</p></div></div></div>
                 <div className="testimonial-item"><div><h3>Is this made by Rockstar?</h3><p>No. ClipHeist is an independent tool and is not affiliated with Rockstar Games or Take-Two Interactive.</p></div><div className="testimonial-user-holder"><div className="testimonial-user">08</div><div className="testimonial-content"><div className="paragraph-title">Legal</div><p className="no-margins">Independent</p></div></div></div>
               </div>
             </div>

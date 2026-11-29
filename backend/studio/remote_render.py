@@ -24,8 +24,8 @@ def enabled() -> bool:
 
 # What a clip carries to the clip maker: its cut, its text and its look. Things that live in files on this machine
 # (a campaign's logo, the streamer's cam found in the whole video) are not sent: those clips are made here.
-CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "script",
-               "cap_lang", "title", "description")
+CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "watermark_text",
+               "script", "cap_lang", "title", "description")
 
 
 def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = None) -> dict:

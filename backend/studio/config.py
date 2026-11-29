@@ -181,10 +181,16 @@ SESSION_DAYS = int(env("PEAKCUT_SESSION_DAYS", "30"))
 # on your own computer. On a server that other people can reach, set PEAKCUT_ACCOUNTS=1: everyone then signs up
 # and signs in, and each person only sees their own videos.
 ACCOUNTS = env("PEAKCUT_ACCOUNTS", "0") == "1"
-# The two buttons along the top of the dashboard: the project's code, and where to follow its maker (feedback goes
-# there too). Set either to an empty value to hide that button, or point them at your own pages in a fork.
-REPO_URL = env("PEAKCUT_REPO_URL", "https://github.com/haziqahmedqasmi/peakcut").strip()
-FOLLOW_URL = env("PEAKCUT_FOLLOW_URL", "https://www.instagram.com/haziq.builds/").strip()
+# The two buttons along the top of the dashboard: the project's code, and where to follow its maker. ClipHeist
+# shows neither (feedback goes to the in-app inbox, Admin, Feedback), so both are empty unless set.
+REPO_URL = env("PEAKCUT_REPO_URL", "").strip()
+FOLLOW_URL = env("PEAKCUT_FOLLOW_URL", "").strip()
+# ClipHeist's public website (frontend/): where people sign in, buy clips and read the privacy policy. Messages and
+# pages name it by CLIPHEIST_SITE, never by a fixed domain. Empty (local runs, self-hosted PeakCut): plain words.
+SITE = env("CLIPHEIST_SITE", "").strip().rstrip("/")
+SITE_HOST = re.sub(r"^https?://", "", SITE).split("/")[0]      # e.g. clipheist-beta.vercel.app, for text
+# The small mark on free-plan clips.
+WATERMARK = env("CLIPHEIST_WATERMARK", "").strip()[:60] or "ClipHeist"
 
 # ---------------------------------------------------------------- limits (per user, and for the whole server)
 # Your own PeakCut has no limits unless you set them: 0 (the default) means "none" for every limit below. The
@@ -252,8 +258,8 @@ SMTP_HOST = env("PEAKCUT_SMTP_HOST", "")
 SMTP_PORT = int(env("PEAKCUT_SMTP_PORT", "587"))
 SMTP_USER = env("PEAKCUT_SMTP_USER", "")
 MAIL_FROM = env("PEAKCUT_MAIL_FROM", "")
-CONTACT_EMAIL = env("PEAKCUT_CONTACT_EMAIL", "")
-LEGAL_NAME = env("PEAKCUT_LEGAL_NAME", "")            # the business that runs ClipHeist, for the legal pages
+CONTACT_EMAIL = env("PEAKCUT_CONTACT_EMAIL", "").strip() or "contactusmaniqbal@gmail.com"   # ClipHeist support, on the legal pages
+LEGAL_NAME = env("PEAKCUT_LEGAL_NAME", "").strip() or "ClipHeist"            # the business that runs ClipHeist, for the legal pages
 LEGAL_COUNTRY = env("PEAKCUT_LEGAL_COUNTRY", "")      # whose law applies, for the terms
 # Set to 1 on a public site with email set up: password sign-ups must then confirm their address before clipping.
 VERIFY_EMAIL = env("PEAKCUT_VERIFY_EMAIL", "0") == "1"

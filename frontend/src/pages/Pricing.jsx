@@ -3,7 +3,7 @@ import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
 import { DEAL_ENDS, useCountdown } from '../components/Countdown.jsx';
 import { SmoothAnchors } from '../components/useSmoothAnchors.js';
-import { useAuth, PLAN_NAMES, clipsLeft } from '../components/AuthContext.jsx';
+import { useAuth, PLAN_NAMES, clipsLeft, APP_HOME, APP_HOST } from '../components/AuthContext.jsx';
 import useSpots from '../components/useSpots.js';
 import '../styles/pricing.css';
 
@@ -38,11 +38,15 @@ const PLANS = [
   },
 ];
 
-const FAQ = [
+const AppLink = () => (APP_HOME ? <a href={APP_HOME}>{APP_HOST}</a> : APP_HOST);
+
+const faq = (dealOn) => [
   ['Is this a subscription?', 'No. You pay once and get your clips. Nothing renews, nothing to cancel.'],
-  ['What happens after the launch deal?', 'The launch price ends Sunday 22 November, 11:59 PM PT. After that the plans go back to their normal price.'],
+  dealOn
+    ? ['What happens after the launch deal?', 'The launch price ends Sunday 22 November, 11:59 PM PT. After that the plans go back to their normal price.']
+    : ['Is there still a launch deal?', 'The launch price ran until Sunday 22 November. Plans are now at their normal price.'],
   ['What counts as a clip?', 'One finished vertical clip, ready to post. We make about 6 to 10 clips from each stream, and a stream can be up to 4 hours long.'],
-  ['When can I start clipping?', 'Right now. Sign in at app.clipheist.site with the same Google account and paste a stream link.'],
+  ['When can I start clipping?', <>Right now. Sign in at <AppLink /> with the same Google account and paste a stream link.</>],
   ['Can I get a refund?', 'Yes. Within 48 hours of buying, or if you have used fewer than 10 clips, just ask and we refund you.'],
 ];
 
@@ -85,7 +89,7 @@ function ThanksBanner({ plan }) {
   return (
     <div className="pr-thanks" role="status">
       <strong>Payment received. Thank you!</strong>
-      <p>Your {plan ? plan[0].toUpperCase() + plan.slice(1) : ''} clips are ready. Open app.clipheist.site and sign in with Google using the same email. Your receipt is in your inbox.</p>
+      <p>Your {plan ? plan[0].toUpperCase() + plan.slice(1) : ''} clips are ready. Open <AppLink /> and sign in with Google using the same email. Your receipt is in your inbox.</p>
     </div>
   );
 }
@@ -101,7 +105,7 @@ function checkoutUrl(plan, email) {
 // Pre-order button: you must be signed in first (so the order lands on your account).
 // Signed in: remember which plan you picked, then open Polar checkout with your email filled in.
 // Shown right after "Join the waitlist" + Google sign-in (step 2 of 2).
-function StepBanner({ name }) {
+function StepBanner({ name, dealOn }) {
   const spots = useSpots();
   return (
     <div className="pr-step" role="status">
@@ -109,8 +113,8 @@ function StepBanner({ name }) {
         <span className="pr-step-pill">Step 2 of 2</span>
         {spots && <span className="pr-step-spots"><b>{spots.left}</b> early-access spots left</span>}
       </div>
-      <strong>{name ? `You're signed in, ${name.split(' ')[0]}.` : "You're signed in."} Pick a plan to lock the launch price.</strong>
-      <p>Pay the 40% launch price today and start clipping right away. 48-hour refund if you change your mind.</p>
+      <strong>{name ? `You're signed in, ${name.split(' ')[0]}.` : "You're signed in."} {dealOn ? 'Pick a plan to lock the launch price.' : 'Pick a plan to get started.'}</strong>
+      <p>{dealOn ? 'Pay the 40% launch price today and start clipping right away.' : 'Pay once and start clipping right away.'} 48-hour refund if you change your mind.</p>
     </div>
   );
 }
@@ -170,12 +174,12 @@ export default function Pricing() {
         <section className="section pr-hero">
           <div className="container">
             {paid && <ThanksBanner plan={params.get('plan')} />}
-            {step && !paid && <StepBanner name={firstName} />}
+            {step && !paid && <StepBanner name={firstName} dealOn={dealOn} />}
             <DealTimer />
             <div className="pr-heading">
               <div className="paragraph-title">Pricing</div>
               <h1>Pay once. Get your clips.</h1>
-              <p className="pr-lead">No subscription. Pick how many clips you want, and keep posting all launch season.</p>
+              <p className="pr-lead">No subscription. Pick how many clips you want{dealOn ? ', and keep posting all launch season' : ''}.</p>
               <p className="pr-note">Open now. Pay once and start clipping today.</p>
             </div>
 
@@ -192,7 +196,7 @@ export default function Pricing() {
               <div>
                 <div className="small-text">Free trial</div>
                 {email
-                  ? <p>You have 3 free clips (small watermark). Get a plan above to lock the launch price before it ends.</p>
+                  ? <p>You have 3 free clips (small watermark). {dealOn ? 'Get a plan above to lock the launch price before it ends.' : 'Get a plan above when you want more.'}</p>
                   : <p>3 clips from one stream, with a small watermark. See your own moments before you pay.</p>}
               </div>
               {(
@@ -216,7 +220,7 @@ export default function Pricing() {
             <div className="line"></div>
             <h2 className="h2-style pr-faq-title">Questions about pricing</h2>
             <div className="pr-faq-grid">
-              {FAQ.map(([q, a]) => (
+              {faq(dealOn).map(([q, a]) => (
                 <div className="testimonial-item" key={q}><div><h3>{q}</h3><p>{a}</p></div></div>
               ))}
             </div>

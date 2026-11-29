@@ -1290,9 +1290,9 @@ def start_session(creator: dict, url=None, watermark=False) -> dict:
         raise ValueError("Couldn't check your clip balance. Try again in a moment.") from e
     if not bal.get("unlimited"):
         if bal.get("missing"):
-            raise ValueError("Sign in once at clipheist.site with this Google account to get your free clips.")
+            raise ValueError(credits.msg_signup())
         if bal["left"] <= 0:
-            raise ValueError("You're out of clips. Get more at clipheist.site/pricing.")
+            raise ValueError(credits.msg_out())
     job = jobs.create({"type": "live", "url": url, "name": f"{creator['name']} live"}, {}, enqueue=False,
                       creator=creator["id"], kind="live")
     job.update(status="live", stage="Connecting to the stream", lang=lang,

@@ -430,10 +430,9 @@ def _page(name, shared=False):
     is a few bytes ("not modified") instead of the whole page again. Signed-in pages are never kept by anything
     in between (a proxy or CDN), only by the person's own browser."""
     headers = {"Cache-Control": ("public" if shared else "private") + ", no-cache"}
-    if SITE != LIVE_SITE and name in ("sso.html", "index.html"):
-        # the pages link to the website by its live address; with CLIPHEIST_SITE set (a local run, a staging
-        # copy) they point at that website instead
-        html = (WEB / name).read_text(encoding="utf-8").replace(LIVE_SITE, SITE)
+    if name == "sso.html":
+        # the hand-off page sends people back to the website (CLIPHEIST_SITE) when sign-in does not go through
+        html = (WEB / name).read_text(encoding="utf-8").replace("__CLIPHEIST_SITE__", SITE)
         return HTMLResponse(html, headers={**headers, "ETag": '"' + hashlib.md5(html.encode()).hexdigest() + '"'})
     return FileResponse(WEB / name, headers=headers)
 
@@ -441,10 +440,14 @@ def _page(name, shared=False):
 _LANDING: dict = {}
 
 
-# The public website (frontend/). Signed-out people are sent there to sign in; CLIPHEIST_SITE points a local run
-# at a local copy of it, e.g. http://localhost:5500.
-LIVE_SITE = "https://clipheist.site"
-SITE = (os.environ.get("CLIPHEIST_SITE") or LIVE_SITE).rstrip("/")
+# The public website (frontend/), from CLIPHEIST_SITE. Signed-out people are sent there to sign in; a local run can
+# point it at a local copy, e.g. http://localhost:5500.
+SITE = config.SITE
+
+
+def _site_start() -> str:
+    """Where a signed-out person signs in: the website's start page (without CLIPHEIST_SITE, the admins' page)."""
+    return SITE + "/start" if SITE else "/login?direct=1"
 
 
 def _site_login() -> bool:
@@ -462,10 +465,15 @@ def sso_page():
 
 
 @app.post("/api/auth/supabase")
-def supabase_login(request: Request, body: dict = Body(...)):
+def supabase_login(request: Request, body: dict = Body(None)):
     try:
         auth.throttle("sso:" + _ip(request), 40, 600)
-        user, first = auth.supabase_finish(str(body.get("access_token", ""))[:4000])
+    except auth.AuthError as e:
+        raise HTTPException(429, str(e))
+    try:
+        user, first = auth.supabase_finish(str((body or {}).get("access_token") or "")[:4000])
+    except auth.SignInUnavailable as e:
+        raise HTTPException(503, str(e))
     except auth.AuthError as e:
         raise HTTPException(401, str(e))
     return _signed_in(request, user, first)
@@ -474,7 +482,7 @@ def supabase_login(request: Request, body: dict = Body(...)):
 @app.get("/")
 def landing(request: Request):
     if _site_login():      # the website is the front page; the app's address goes straight into the app
-        return RedirectResponse("/app" if _me(request) else SITE + "/start", 303)
+        return RedirectResponse("/app" if _me(request) else _site_start(), 303)
     f = WEB / "landing.html"
     m = f.stat().st_mtime
     if _LANDING.get("m") != m:
@@ -497,6 +505,8 @@ def sitemap():
     day = time.strftime("%Y-%m-%d")
     pages = [("/", "1.0", "weekly"), ("/signup", "0.8", "monthly"), ("/login", "0.4", "monthly"), ("/terms", "0.3", "yearly"),
              ("/privacy", "0.3", "yearly"), ("/acceptable-use", "0.2", "yearly")]
+    if _site_login():       # the front page and sign-in are on the website: those addresses only redirect there
+        pages = [p for p in pages if p[0] not in ("/", "/signup", "/login")] + [("/data-deletion", "0.2", "yearly")]
     body = "".join(f"<url><loc>{config.PUBLIC_URL}{u}</loc><lastmod>{day}</lastmod><changefreq>{c}</changefreq>"
                    f"<priority>{p}</priority></url>" for u, p, c in pages)
     return Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
@@ -507,7 +517,7 @@ def sitemap():
 @app.get("/signup")
 def auth_page(request: Request, direct: str = "", error: str = ""):
     if _site_login() and not direct and not error:
-        return RedirectResponse(SITE + "/start", 303)
+        return RedirectResponse(_site_start(), 303)
     return _page("auth.html", shared=True)
 
 
@@ -539,9 +549,15 @@ def legal_page(request: Request):
     name = _h.escape(config.LEGAL_NAME or "ClipHeist")
     law = (f"the laws of {_h.escape(config.LEGAL_COUNTRY)}" if config.LEGAL_COUNTRY
            else "the laws of the country where ClipHeist's operator is established")
+    # the website: its front page, sign-in and the main copy of the privacy policy (this app's own pages without it)
+    home = _h.escape(SITE or config.PUBLIC_URL)
+    main = (f'<div class="box">This is the privacy policy of the ClipHeist clipping app. The main copy, for the website '
+            f'and the app together, is on <a href="{_h.escape(SITE)}/privacy">our website</a>.</div>') if SITE else ""
     out = (_LEGAL_HTML or (WEB / "legal.html").read_text(encoding="utf-8"))
     for k, v in {"{{CONTACT}}": who, "{{PAGE}}": page, "{{PAGE_PATH}}": page, "{{SITE}}": _h.escape(config.PUBLIC_URL),
-                 "{{NAME}}": name, "{{LAW}}": law, "{{TITLE}}": title, "{{DESC}}": desc, "{{EXPIRY}}": ""}.items():
+                 "{{NAME}}": name, "{{LAW}}": law, "{{TITLE}}": title, "{{DESC}}": desc, "{{EXPIRY}}": "",
+                 "{{HOME}}": home, "{{START}}": _h.escape(SITE + "/start") if SITE else "/login",
+                 "{{MAIN_POLICY}}": main}.items():
         out = out.replace(k, v)
     return HTMLResponse(out, headers={"Cache-Control": "public, max-age=3600"})
 
@@ -611,6 +627,10 @@ def _signed_in(request: Request, user, first: bool, redirect=None):
 
 @app.post("/api/auth/signup")
 def signup(request: Request, body: dict = Body(...)):
+    if _site_login():
+        # Accounts are made by signing in on the website (Google proves the email). A password sign-up here would
+        # let anyone claim a customer's email, and with it their clips.
+        raise HTTPException(404, "Not Found")
     try:
         auth.throttle("signup:" + _ip(request), 8, 3600)
         user, first = auth.signup(str(body.get("email", "")), str(body.get("password", "")), str(body.get("name", "")))
@@ -654,7 +674,7 @@ def forgot_password(request: Request, body: dict = Body(...)):
         auth.throttle("forgot:" + email, 3, 3600)
     except auth.AuthError as e:
         raise HTTPException(429, str(e))
-    auth.forgot(email)
+    auth.forgot(email, admins_only=_site_login())     # with sign-in on the website, only admins have a password here
     return {"ok": True}   # the same answer whether or not the account exists
 
 
@@ -662,7 +682,7 @@ def forgot_password(request: Request, body: dict = Body(...)):
 def reset_password(request: Request, body: dict = Body(...)):
     try:
         auth.throttle("reset-ip:" + _ip(request), 20, 3600)
-        user = auth.reset_password(str(body.get("token", "")), str(body.get("password", "")))
+        user = auth.reset_password(str(body.get("token", "")), str(body.get("password", "")), admins_only=_site_login())
     except auth.AuthError as e:
         raise HTTPException(400, str(e))
     return _signed_in(request, user, False)
@@ -678,6 +698,9 @@ def login(request: Request, body: dict = Body(...)):
         user = auth.login(email, str(body.get("password", "")))
     except auth.AuthError as e:
         raise HTTPException(400, str(e))
+    if _site_login() and not user.is_admin:
+        # everyone signs in on the website; a password here is only for admins (/login?direct=1)
+        raise HTTPException(403, f"Sign in at {config.SITE_HOST or 'the ClipHeist website'} with Google instead.")
     if not user.is_admin and not _confirmed(user.id):
         try:                                            # a fresh link, a few at most
             auth.throttle("verify:" + user.id, 3, 900)
@@ -751,7 +774,7 @@ def status(request: Request):
     from . import notices
     from . import updates
     me_ = _me(request)
-    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "ai": usage.brief(), "credits": _safe_credits(), "unread": notices.unread(),
+    return {"user": auth.public(me_), "update": updates.latest() if me_.is_admin else None, "accounts": config.ACCOUNTS, "disk_full": load.disk_full(), "no_ffmpeg": bool(_tools.missing()), "links": {"repo": config.REPO_URL, "follow": config.FOLLOW_URL}, "site": SITE, "ai": usage.brief(), "credits": _safe_credits(), "unread": notices.unread(),
             "tour": not accounts.settings()["tour_done"], "ask_rating": _ask_rating(),
             "youtube": accounts.youtube_ready(), "connect": {p: accounts.can_connect(p) and (accounts.app_open(p) or bool(getattr(me_, "is_admin", False))) for p in accounts.PLATFORM_NAMES}, "open": {p: accounts.can_connect(p) and accounts.app_open(p) for p in accounts.PLATFORM_NAMES}, "max_upload_mb": config.MAX_UPLOAD_MB, "upload_part_mb": config.UPLOAD_PART_MB, "max_batch": config.MAX_ACTIVE_JOBS_PER_USER,
             "styles": {k: v["label"] for k, v in render.STYLES.items()}, "layouts": render.LAYOUTS, "speech": _speech_brief(),
@@ -823,9 +846,9 @@ def _credits() -> dict:
     except Exception:
         raise HTTPException(503, "Couldn't check your clip balance. Try again in a moment.")
     if p.get("missing"):
-        raise HTTPException(402, "Sign in once at clipheist.site with this Google account to get your free clips.")
+        raise HTTPException(402, credits.msg_signup())
     if p["left"] <= 0:
-        raise HTTPException(402, "You're out of clips. Get more at clipheist.site/pricing.")
+        raise HTTPException(402, credits.msg_out())
     return p
 
 

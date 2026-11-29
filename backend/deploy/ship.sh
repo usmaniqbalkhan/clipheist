@@ -1,14 +1,15 @@
 #!/bin/bash
-# Ship everything: app to AWS, then commit + push (Vercel redeploys the landing page from main).
+# Ship everything: commit + push main (Vercel redeploys the website from it), then the AWS server pulls the same
+# commit and rebuilds (push_aws.sh). The push comes first: the server can only pull what is on GitHub.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-bash backend/deploy/push_aws.sh
 git add -A
 if git status --short | grep -qiE '(^|/)\.env|\.pem$|secrets/'; then
   echo "Refusing: a secret file is staged." >&2; git reset -q; exit 1
 fi
-git commit -q -m "${1:-ClipHeist: one sign-in across site and app, Modal render, DeepSeek AI, credits, link reuse}
+git commit -q -m "${1:-ClipHeist: update}
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" || echo "nothing new to commit"
 git push origin main
-echo "Shipped. Vercel builds the landing page in about a minute."
+bash backend/deploy/push_aws.sh
+echo "Shipped. Vercel builds the website in about a minute."

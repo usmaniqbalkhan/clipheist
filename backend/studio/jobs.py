@@ -857,6 +857,7 @@ def render_one(job, clip, words, audio=None):
         need, got_h = int((job.get("options") or {}).get("quality") or 1080), int(job.get("height") or 0)
         clip["soft"] = bool(got_h and need > 1080 and got_h < need / 2)     # e.g. a 720p video with a zoomed-in cam
         local["watermark"] = bool(job.get("watermark"))       # ClipHeist free plan
+        local["watermark_text"] = config.WATERMARK if local["watermark"] else ""
         out = None
         if remote:
             try:      # Modal downloads this stretch and renders it; on any trouble the clip is made here instead
