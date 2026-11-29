@@ -120,9 +120,9 @@ def _yt(url, work):
         _STREAK[vid] = time.time()
     if len(_STREAK) >= YT_SERVER_REFUSALS:   # many different videos in a row: YouTube is refusing this server
         _yt_refused_until = time.time() + YT_PAUSE
-        _STREAK.clear()                 # after the pause it takes as many fresh refusals again to pause everyone
         print(f"[youtube] {len(_STREAK)} different videos refused in a row: every YouTube link waits {YT_PAUSE} s",
               file=sys.stderr, flush=True)
+        _STREAK.clear()                 # after the pause it takes as many fresh refusals again to pause everyone
         raise YouTubeBlocked(YT_BLOCKED, detail) from last
     raise YouTubeBlocked(YT_VIDEO_BLOCKED, detail) from last
 
