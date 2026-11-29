@@ -2,6 +2,7 @@
 said is kept (server log, error log, admins), saved cookies reach every way of asking and make YouTube be asked again
 at once, and YouTube clips are made on this server instead of the Modal clip maker. Nothing leaves this machine."""
 import contextlib, io, os, sys, tempfile, time, traceback
+from pathlib import Path
 os.environ["PEAKCUT_DATA"] = tempfile.mkdtemp(prefix="pc-ytrefuse-")
 os.environ.update(DATABASE_URL="", PEAKCUT_VERIFY_EMAIL="0", PEAKCUT_ACCOUNTS="1")
 sys.path.insert(0, ".")
@@ -82,6 +83,41 @@ check(f"{media.YT_SERVER_REFUSALS} different videos refused in a row: every YouT
 check("...briefly", media.YT_PAUSE <= 300)
 check("...without asking YouTube meanwhile", answers("zzzzzzzzzzz"), (media.YT_BLOCKED, 0))
 
+# after the pause it takes as many fresh refusals again: one more refused video doesn't pause everyone at once
+with contextlib.redirect_stderr(io.StringIO()):
+    media._yt_refused_until = 0.0               # the pause is over
+    e, _ = refuse("v6v6v6v6v6v")
+check("the pause over, one more refused video is turned away on its own", (str(e), media.youtube_paused()), (media.YT_VIDEO_BLOCKED, False))
+check("...and other videos are still asked", answers("p1p1p1p1p1p"), ("ok", 1))
+
+# a video YouTube is handing over keeps coming while every other link waits: the rest of a job's clips get made
+with contextlib.redirect_stderr(io.StringIO()):
+    reset()
+    check("(set up: YouTube hands over a video)", answers("jobjobjobjo"), ("ok", 1))
+    refuse("o1o1o1o1o1o"); refuse("o2o2o2o2o2o"); refuse("o3o3o3o3o3o")
+check("(then other users' videos pause every link)", (media.youtube_paused(), answers("newnewnewne")), (True, (media.YT_BLOCKED, 0)))
+
+
+class SectionYDL:
+    def __init__(self, opts): self.opts = opts
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def download(self, urls):
+        asked.append(urls)
+        (out / "piece.mp4").write_bytes(b"x")
+
+
+asked, out = [], Path(tempfile.mkdtemp())
+real = media._ydl
+media._ydl = lambda opts, url="": SectionYDL(opts)
+with contextlib.redirect_stderr(io.StringIO()):
+    got = media.download_section(URL.format("jobjobjobjo"), out, "piece", 10, 40)
+media._ydl = real
+check("...the video that was coming through still is: its next clip's stretch is fetched", (len(asked), got.name), (1, "piece.mp4"))
+with contextlib.redirect_stderr(io.StringIO()):
+    e, n = refuse("jobjobjobjo")
+check("...unless YouTube then refuses it too", (str(e), answers("jobjobjobjo")[1]), (media.YT_VIDEO_BLOCKED, 0))
+
 with contextlib.redirect_stderr(io.StringIO()):
     reset()
     for v in ("d1d1d1d1d1d", "d2d2d2d2d2d", "d3d3d3d3d3d", "d4d4d4d4d4d"):
@@ -127,15 +163,50 @@ from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS   # noqa: E402
 with contextlib.redirect_stderr(io.StringIO()):
     seen = []
     for name, extra in media._routes():
-        with media._ydl(extra) as y:
-            seen.append(y.params.get("cookiefile") == str(config.YT_COOKIES))
-check("every way of asking YouTube sends the saved cookies", seen, [True] * len(media._routes()))
+        with media._ydl(extra, URL.format("abc")) as y:
+            f = y.params.get("cookiefile")
+            seen.append(bool(f) and f != str(config.YT_COOKIES) and open(f).read() == COOKIES)
+check("every way of asking YouTube sends the saved cookies (a private copy of them)", seen, [True] * len(media._routes()))
+check("...and the copy is gone afterwards", os.path.exists(f), False)
+with media._ydl({}, "https://www.twitch.tv/videos/1") as y:
+    check("Twitch and Kick links never touch the YouTube cookies", y.params.get("cookiefile"), None)
 apps = [c for _, x in media._routes() for c in (x.get("extractor_args") or {}).get("youtube", {}).get("player_client", [])]
 check("every app YouTube is asked as can carry cookies (so a run with cookies never drops a way)",
       [c for c in apps if not INNERTUBE_CLIENTS[c].get("SUPPORTS_COOKIES")], [])
 with media._ydl({}) as y:
-    check("node is a fallback when deno is missing or broken", set(y.params.get("js_runtimes") or {}) >= {"deno", "node"})
-config.YT_COOKIES.unlink()
+    check("YouTube's puzzles are solved with deno, which the Docker image has",
+          (y.params.get("js_runtimes"), "denoland/deno" in open("Dockerfile").read()), ({"deno": {}}, True))
+
+# yt-dlp writes its cookie file back whenever it closes: many downloads at once never garble or wipe the saved one
+import threading   # noqa: E402
+MANY = COOKIES + "".join(f".youtube.com\tTRUE\t/\tTRUE\t1999999999\tC{n}\tvalue{n}\n" for n in range(60))
+config.YT_COOKIES.write_text(MANY, encoding="utf-8")
+before, errs = config.YT_COOKIES.read_bytes(), []
+
+
+def open_close():
+    try:
+        for _ in range(5):
+            with media._ydl({}, URL.format("abc")) as y:
+                y.cookiejar   # noqa: B018 - loads the cookies, as a download does
+    except Exception as e:  # noqa: BLE001
+        errs.append(repr(e))
+
+
+with contextlib.redirect_stderr(io.StringIO()):
+    ts = [threading.Thread(target=open_close) for _ in range(10)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+check("10 downloads at once: no cookie errors", errs, [])
+check("...and the saved cookies are exactly as they were", config.YT_COOKIES.read_bytes() == before)
+for what, body in (("replaced", {"text": COOKIES}), ("removed", {"remove": True})):
+    config.YT_COOKIES.write_text(MANY, encoding="utf-8")
+    with contextlib.redirect_stderr(io.StringIO()), media._ydl({}, URL.format("abc")) as y:
+        y.cookiejar   # noqa: B018
+        check(f"cookies {what} while a download runs: accepted", cl.put("/api/youtube-cookies", json=body, headers=H).status_code, 200)
+    check(f"...and they stay {what} after it finishes",
+          config.YT_COOKIES.read_text() if config.YT_COOKIES.exists() else None, COOKIES if body.get("text") else None)
+config.YT_COOKIES.unlink(missing_ok=True)
 config.YT_PROXIES = []
 
 # yt-dlp's warnings reach the server log, each once
@@ -163,7 +234,7 @@ class CaptionYDL:
 
 reset()
 real = media._ydl
-media._ydl = lambda opts: CaptionYDL(opts)
+media._ydl = lambda opts, url="": CaptionYDL(opts)
 with contextlib.redirect_stderr(io.StringIO()):
     got = media.youtube_words(URL.format("cap00000000"))
 media._ydl = real

@@ -159,19 +159,20 @@ def job_dir(jid) -> Path:
 
 
 HIDDEN = ("dir", "user", "source_path", "recover", "live_state")
-ADMIN_ONLY = ("yt_detail",)       # what YouTube really said when it refused a video: shown to admins only
 
 
 def public(job) -> dict:
     """What the browser may see: no server paths, no owner id."""
-    hide = HIDDEN if ctx.is_admin() else HIDDEN + ADMIN_ONLY
-    out = {k: v for k, v in job.items() if k not in hide}
+    out = {k: v for k, v in job.items() if k not in HIDDEN}
     out["source"] = {k: v for k, v in job["source"].items() if k != "path"}
-    no = ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for") + (() if ctx.is_admin() else ADMIN_ONLY)
-    out["clips"] = [{k: v for k, v in c.items() if k not in no}
+    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for")}
                     for c in job["clips"] if c.get("status") != "dropped"]
     ai = job.get("ai") or {}
     out["ai"] = {"tokens": ai.get("tokens", 0), "note": ai.get("note", ""), "used": bool(ai.get("model"))}   # never the model, never raw errors
+    if not ctx.is_admin():      # what YouTube really said when it refused a video: shown to admins only
+        out.pop("yt_detail", None)
+        for c in out["clips"]:
+            c.pop("yt_detail", None)
     if job.get("status") == "queued":
         n = _q.ahead().get(job["id"])
         if n:

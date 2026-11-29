@@ -131,7 +131,7 @@ class FakeYDL:
 
 
 real = media._ydl
-media._ydl = lambda opts: FakeYDL(opts)
+media._ydl = lambda opts, url="": FakeYDL(opts)
 got = media.info(YT)
 media._ydl = real
 check("a link's details come through another way when the plain one is refused", (got["title"], got["duration"], len(calls)), ("T", 61.0, 2))

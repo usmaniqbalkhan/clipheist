@@ -2508,9 +2508,13 @@ def yt_cookies_put(request: Request, body: dict = Body(...)):
             raise HTTPException(400, "That doesn't look like a cookies.txt file with YouTube cookies in it. Export it "
                                      "from a browser signed in to YouTube, with an extension such as \"Get cookies.txt LOCALLY\".")
         text = text if text.startswith("# Netscape") else "# Netscape HTTP Cookie File\n" + text
-        f.write_text(text, encoding="utf-8")
+        # written whole to a new file that then takes the old one's place: a download starting meanwhile reads
+        # either the old cookies or the new ones, never half a file
+        tmp = f.with_name(f.name + ".new")
+        tmp.write_text(text, encoding="utf-8")
         with contextlib.suppress(OSError):
-            f.chmod(0o600)
+            tmp.chmod(0o600)
+        os.replace(tmp, f)
     media.reset_youtube_refusals()       # every refusal forgotten: the next YouTube link is tried at once, every way
     return yt_cookies_get(request)
 

@@ -84,11 +84,11 @@ def resolve(url: str, height: int = 720) -> dict:
     """Ask yt-dlp for the stream's playable address (at most `height`). Raises NotLive if the channel is offline."""
     import yt_dlp
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "logger": _Quiet(),
-            "format": f"b[height<={height}]/bv*[height<={height}]+ba/b", **media.cookie_opts()}
+            "format": f"b[height<={height}]/bv*[height<={height}]+ba/b"}
     if media.is_youtube(url) and media.youtube_paused():
         raise NotLive(media.YT_BLOCKED)
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with media.youtube_cookies(url) as cookies, yt_dlp.YoutubeDL({**opts, **cookies}) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:  # noqa: BLE001
         if media.note_refusal(url, e):

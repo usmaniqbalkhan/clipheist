@@ -67,9 +67,11 @@ check("something that is not a cookies file is refused", a.put("/api/youtube-coo
 r = a.put("/api/youtube-cookies", json={"text": COOK}, headers=ORIGIN)
 check("cookies saved", (r.status_code, r.json()["saved"]), (200, True))
 check("the cookies are never sent back", "secret-cookie-value" in a.get("/api/youtube-cookies").text, False)
-check("downloads use them", media.cookie_opts(), {"cookiefile": str(config.YT_COOKIES)})
+with media.youtube_cookies("https://www.youtube.com/watch?v=abc") as o:
+    check("downloads use them (a copy of them)", Path(o["cookiefile"]).read_text(), config.YT_COOKIES.read_text())
 a.put("/api/youtube-cookies", json={"remove": True}, headers=ORIGIN)
-check("...until they are removed", (config.YT_COOKIES.exists(), media.cookie_opts()), (False, {}))
+with media.youtube_cookies("https://www.youtube.com/watch?v=abc") as o:
+    check("...until they are removed", (config.YT_COOKIES.exists(), o), (False, {}))
 
 # ---- the platforms, as stand-ins
 class R:

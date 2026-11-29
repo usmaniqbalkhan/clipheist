@@ -1,4 +1,5 @@
 """Getting video in: link download, probing, audio extraction, loudness."""
+import contextlib
 import json
 import re
 import subprocess
@@ -20,8 +21,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # PEAKCUT_YT_PROXIES, if you set any (optional: proxies of your own, comma-separated). A way that was refused for a
 # video is skipped for that video for a few minutes. A video that every way refused is turned away at once for those
 # minutes, with a clear message, and other videos are still asked. Only when several different videos in a row get
-# YouTube's bot check is every YouTube link turned away, and then only briefly. Saved YouTube cookies (Settings,
-# Connected apps) are sent on every way, and saving or removing them forgets every refusal (reset_youtube_refusals).
+# YouTube's bot check is every YouTube link turned away, and then only briefly; a video YouTube handed over in the
+# last half hour is still asked meanwhile (a job's clips keep coming). Saved YouTube cookies (Settings, Connected
+# apps) are sent on every way, and saving or removing them forgets every refusal (reset_youtube_refusals).
 YT_VIDEO_PAUSE = 180                # one video that every way refused
 YT_PAUSE = 180                      # every YouTube link, once YT_SERVER_REFUSALS different videos in a row were refused
 YT_SERVER_REFUSALS = 3
@@ -30,6 +32,7 @@ _yt_refused_until = 0.0
 _ROUTE_REFUSED: dict = {}           # (route name, video) -> refused until
 _VIDEOS_REFUSED: dict = {}          # video -> (refused until, what YouTube said)
 _STREAK: dict = {}                  # video -> when: different videos refused with the bot check since one last worked
+_VIDEOS_OK: dict = {}               # video -> when YouTube last handed it over to this server
 _ROUTE_LAST = ""                    # the last route that worked: tried first next time
 LAST_REFUSAL: dict = {}             # {"at", "video", "detail"}: the last time every way was refused, for admins
 # The apps YouTube is asked as on the second way. Each of them can carry saved cookies (android_vr, which can't, and
@@ -69,8 +72,9 @@ def _forget_old(now):
     for d in (_ROUTE_REFUSED, _VIDEOS_REFUSED):
         for k in [k for k, v in list(d.items()) if (v[0] if isinstance(v, tuple) else v) <= now]:
             d.pop(k, None)
-    for k in [k for k, t in list(_STREAK.items()) if t < now - YT_STREAK_FOR]:
-        _STREAK.pop(k, None)
+    for d in (_STREAK, _VIDEOS_OK):
+        for k in [k for k, t in list(d.items()) if t < now - YT_STREAK_FOR]:
+            d.pop(k, None)
 
 
 def _yt(url, work):
@@ -106,6 +110,7 @@ def _yt(url, work):
             raise
         _ROUTE_LAST = name
         _STREAK.clear()                 # YouTube is answering this server: the row of refusals starts again
+        _VIDEOS_OK[vid] = time.time()
         return got
     # every way refused this video: it is turned away for a few minutes instead of each try waiting to fail
     detail = " | ".join(fails)[-1200:] or (_VIDEOS_REFUSED.get(vid) or (0, ""))[1]
@@ -115,6 +120,7 @@ def _yt(url, work):
         _STREAK[vid] = time.time()
     if len(_STREAK) >= YT_SERVER_REFUSALS:   # many different videos in a row: YouTube is refusing this server
         _yt_refused_until = time.time() + YT_PAUSE
+        _STREAK.clear()                 # after the pause it takes as many fresh refusals again to pause everyone
         print(f"[youtube] {len(_STREAK)} different videos refused in a row: every YouTube link waits {YT_PAUSE} s",
               file=sys.stderr, flush=True)
         raise YouTubeBlocked(YT_BLOCKED, detail) from last
@@ -153,12 +159,15 @@ def youtube_paused() -> bool:
 
 
 def check_youtube(url: str):
-    """Raise YouTubeBlocked straight away if YouTube is refusing this server, or this video, right now."""
+    """Raise YouTubeBlocked straight away if YouTube is refusing this server, or this video, right now. A video
+    YouTube handed over in the last half hour is still asked while every other link waits: the clips of a job that
+    is being made from it keep coming."""
     if not is_youtube(url):
         return
-    if youtube_paused():
+    vid = _video_id(url)
+    if youtube_paused() and _VIDEOS_OK.get(vid, 0) < time.time() - YT_STREAK_FOR:
         raise YouTubeBlocked(YT_BLOCKED, LAST_REFUSAL.get("detail", ""))
-    until, detail = _VIDEOS_REFUSED.get(_video_id(url)) or (0, "")
+    until, detail = _VIDEOS_REFUSED.get(vid) or (0, "")
     if until > time.time():
         raise YouTubeBlocked(YT_VIDEO_BLOCKED, detail)
 
@@ -232,19 +241,42 @@ class _Quiet:
     def error(self, m): _say("[yt-dlp error] ", m)
 
 
-def cookie_opts() -> dict:
-    """The YouTube cookies an admin saved (Settings, Connected apps), if any. yt-dlp only sends them to YouTube."""
-    return {"cookiefile": str(config.YT_COOKIES)} if config.YT_COOKIES.is_file() else {}
+@contextlib.contextmanager
+def youtube_cookies(url: str):
+    """yt-dlp options with the YouTube cookies an admin saved (Settings, Connected apps), for a YouTube link; {} for
+    any other link or when none are saved. yt-dlp writes its cookie file back every time it closes, so each use gets
+    its own private copy, removed afterwards: downloads side by side never garble or wipe the saved file, and one
+    still running when the admin replaces or removes the cookies can't bring the old ones back."""
+    import os
+    import tempfile
+    try:
+        data = config.YT_COOKIES.read_bytes() if is_youtube(url) else b""
+    except OSError:                     # none saved (or just removed)
+        data = b""
+    if not data:
+        yield {}
+        return
+    fd, path = tempfile.mkstemp(prefix="yt-cookies-", suffix=".txt")   # only this server's user can read it
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        yield {"cookiefile": path}
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
-def _ydl(opts):
+@contextlib.contextmanager
+def _ydl(opts, url=""):
+    """yt-dlp for one link (`url` decides whether the saved YouTube cookies go with it)."""
     import yt_dlp
     # a channel or playlist link is answered as "a list" straight away, never walked video by video. YouTube's
-    # signature puzzles are solved with deno, or node when deno is missing or broken.
-    return yt_dlp.YoutubeDL({"noplaylist": True, "quiet": True, "no_warnings": False, "logger": _Quiet(),
-                             "extract_flat": "in_playlist", "playlistend": 1, "socket_timeout": 20,
-                             "js_runtimes": {"deno": {}, "node": {}},
-                             "concurrent_fragment_downloads": 4, **cookie_opts(), **opts})
+    # signature puzzles are solved with deno (the Docker image has it).
+    with youtube_cookies(url) as cookies, yt_dlp.YoutubeDL(
+            {"noplaylist": True, "quiet": True, "no_warnings": False, "logger": _Quiet(),
+             "extract_flat": "in_playlist", "playlistend": 1, "socket_timeout": 20, "js_runtimes": {"deno": {}},
+             "concurrent_fragment_downloads": 4, **cookies, **opts}) as ydl:
+        yield ydl
 
 
 def _video_format(height):
@@ -262,7 +294,7 @@ def _biggest(job_dir: Path, stem: str) -> Path:
 def info(url: str) -> dict:
     """Title, channel and length, without downloading anything."""
     def work(x):
-        with _ydl(x) as ydl:
+        with _ydl(x, url) as ydl:
             return ydl.extract_info(url, download=False)
     i = _yt(url, work)
     up = i.get("uploader") or i.get("channel") or ""
@@ -281,7 +313,7 @@ def youtube_words(url: str):
         return None
     import json
     def work(x):
-        with _ydl(x) as ydl:
+        with _ydl(x, url) as ydl:
             i = ydl.extract_info(url, download=False)
             auto = i.get("automatic_captions") or {}
             # the track in the language that was spoken: never YouTube's translation of it into English
@@ -310,7 +342,7 @@ def _caption(track_url: str, extra: dict):
     often refuses its caption files (429, 403), and that only means no transcript to borrow, never that it refuses
     the video or this server."""
     try:
-        with _ydl(extra) as ydl:
+        with _ydl(extra, track_url) as ydl:
             return ydl.urlopen(track_url).read(40_000_000)
     except Exception as e:  # noqa: BLE001
         _say("[youtube] caption track not fetched: ", e)
@@ -324,7 +356,7 @@ def youtube_english_words(url: str):
         return None
     import json
     def work(x):
-        with _ydl(x) as ydl:
+        with _ydl(x, url) as ydl:
             i = ydl.extract_info(url, download=False)
             tracks = []
             for group in (i.get("subtitles") or {}, i.get("automatic_captions") or {}):
@@ -455,7 +487,7 @@ def download_audio(url: str, job_dir: Path, on_progress=None, start=None, end=No
 
     def work(x):
         with _ydl({"format": "ba[ext=m4a]/ba/worst", "outtmpl": str(job_dir / "audio_src.%(ext)s"),
-                   "progress_hooks": [hook], **extra, **x}) as ydl:
+                   "progress_hooks": [hook], **extra, **x}, url) as ydl:
             ydl.download([url])
     _yt(url, work)
     return _biggest(job_dir, "audio_src")
@@ -470,7 +502,7 @@ def download(url: str, job_dir: Path, height=720, on_progress=None) -> Path:
 
     def work(x):
         with _ydl({"format": _video_format(height), "merge_output_format": "mp4",
-                   "outtmpl": str(job_dir / "source.%(ext)s"), "progress_hooks": [hook], **x}) as ydl:
+                   "outtmpl": str(job_dir / "source.%(ext)s"), "progress_hooks": [hook], **x}, url) as ydl:
             ydl.download([url])
     _yt(url, work)
     return _biggest(job_dir, "source")
@@ -487,7 +519,7 @@ def download_section(url: str, out_dir: Path, stem: str, start: float, end: floa
         opts["force_keyframes_at_cuts"] = True
 
     def work(x):
-        with _ydl({**opts, **x}) as ydl:
+        with _ydl({**opts, **x}, url) as ydl:
             ydl.download([url])
     _yt(url, work)
     return _biggest(out_dir, stem)

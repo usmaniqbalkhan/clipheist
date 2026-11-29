@@ -72,7 +72,7 @@ class InfoYDL:
 
 
 real = media._ydl
-media._ydl = lambda opts: InfoYDL(opts)
+media._ydl = lambda opts, url="": InfoYDL(opts)
 answer.update(extractor_key="TwitchClips", title="clip", uploader="RedCoins", channel="summit1g", duration=30)
 up = media.info("https://clips.twitch.tv/HyperEnchantingBubbleteaWTRuck-1gWddqvIijy9Qpxg")["uploader"]
 check("a Twitch clip's uploader is the streamer", up == "summit1g", up)

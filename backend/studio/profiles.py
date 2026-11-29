@@ -191,8 +191,9 @@ def _ydl_info(url: str) -> dict:
     import yt_dlp
     from . import media
     from .live import _Quiet
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-                           "logger": _Quiet(), "socket_timeout": 10, **media.cookie_opts()}) as y:
+    with media.youtube_cookies(url) as cookies, yt_dlp.YoutubeDL(
+            {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+             "logger": _Quiet(), "socket_timeout": 10, **cookies}) as y:
         return y.extract_info(url, download=False) or {}
 
 
