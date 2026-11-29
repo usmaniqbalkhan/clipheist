@@ -7,7 +7,14 @@ were never there. During an ad the recording simply waits, and carries on when t
 buffer, in the transcript or in a clip. The same thing the free tool streamlink does with --twitch-disable-ads.
 
 The relay runs next to whichever ffmpeg records (the app here, the recorder service on the server): ensure() before
-starting one. Only Twitch's own video hosts are relayed. Nothing here needs an account or costs anything."""
+starting one. Only Twitch's own video hosts are relayed. Nothing here needs an account or costs anything.
+
+Many Twitch channels now send fMP4 pieces (CMAF) instead of .ts: each piece is only a fragment, and the list names the
+file that opens them (#EXT-X-MAP, the "init segment"). That line is handed on with the pieces it belongs to, with its
+address made whole; without it ffmpeg can't read a single piece ("no tfhd was found") and the recording never starts.
+
+Each process serves its own relay: on PEAKCUT_ADSKIP_PORT (8791) when that is free, else on any free port. Another
+copy of the app on the same machine is never borrowed, so stopping it can't cut this one's recordings."""
 import collections
 import datetime as dt
 import os
@@ -25,6 +32,7 @@ WAIT_FIRST = 150              # seconds a first request waits for the stream aft
 _lock = threading.Lock()
 _streams: dict = {}           # upstream list address -> what's been seen of it
 _server = None
+_port = PORT                  # the port this process's relay really listens on (PORT, or a free one when PORT is taken)
 skipped = collections.Counter()      # upstream address -> seconds of ads left out (for the logs)
 
 
@@ -49,9 +57,16 @@ def _when(s):
         return None
 
 
+def _map_line(line: str, base: str) -> str:
+    """An #EXT-X-MAP line with its address made whole (it may be relative to the list, which lives at Twitch)."""
+    m = re.search(r'URI="([^"]+)"', line)
+    return line[:m.start(1)] + urllib.parse.urljoin(base, m.group(1)) + line[m.end(1):] if m else line
+
+
 def parse(text: str, base: str = "") -> tuple:
-    """(target duration, ended, [segments]) of a media playlist; each segment {uri, dur, ad, lines}."""
-    ads, segs, cur, target, ended = [], [], [], 2, False
+    """(target duration, ended, [segments]) of a media playlist; each segment {uri, dur, ad, lines, map}. `map` is
+    the #EXT-X-MAP line (fMP4's opening piece) in force for that segment, or None for .ts streams."""
+    ads, segs, cur, target, ended, cur_map = [], [], [], 2, False, None
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -73,6 +88,8 @@ def parse(text: str, base: str = "") -> tuple:
                 pass
         elif line.startswith("#EXT-X-ENDLIST"):
             ended = True
+        elif line.startswith("#EXT-X-MAP"):          # holds for every later piece, until the next one
+            cur_map = _map_line(line, base)
         elif line.startswith(("#EXTINF", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-DISCONTINUITY")):
             cur.append(line)
         elif not line.startswith("#"):
@@ -84,7 +101,7 @@ def parse(text: str, base: str = "") -> tuple:
                 dur = 2.0
             pdt = next((_when(x.split(":", 1)[1]) for x in cur if x.startswith("#EXT-X-PROGRAM-DATE-TIME")), None)
             segs.append({"uri": urllib.parse.urljoin(base, line), "dur": dur, "title": title, "pdt": pdt,
-                         "lines": [x for x in cur if not x.startswith("#EXT-X-DISCONTINUITY")]})
+                         "lines": [x for x in cur if not x.startswith("#EXT-X-DISCONTINUITY")], "map": cur_map})
             cur = []
     for s in segs:
         s["ad"] = "amazon" in s["title"].lower() or (s["pdt"] is not None and any(a <= s["pdt"] < b for a, b in ads))
@@ -93,7 +110,9 @@ def parse(text: str, base: str = "") -> tuple:
 
 def relay(upstream: str, text: str) -> str:
     """The playlist without its ads. Kept pieces are numbered in a row of their own, so ffmpeg never sees a gap in
-    the numbers; the first piece after an ad starts a new stretch (a discontinuity)."""
+    the numbers; the first piece after an ad starts a new stretch (a discontinuity). An fMP4 stream's opening piece
+    (#EXT-X-MAP) goes before the first piece, again after every new stretch and wherever it changes; one that only
+    the ads used is left out with them."""
     target, ended, segs = parse(text, upstream)
     with _lock:
         st = _streams.setdefault(upstream, {"next": 0, "kept": collections.deque(maxlen=KEEP), "seen": collections.OrderedDict(),
@@ -115,11 +134,17 @@ def relay(upstream: str, text: str) -> str:
         kept = list(st["kept"])
         for k in [k for k, v in _streams.items() if time.time() - v["t"] > 900]:       # streams nobody reads any more
             _streams.pop(k, None)
-    out = ["#EXTM3U", "#EXT-X-VERSION:3", f"#EXT-X-TARGETDURATION:{max(target, 1)}",
+    # EXT-X-MAP in a list of ordinary (not I-frame) pieces needs version 6 of the format
+    has_map = any(s.get("map") for _, s, _ in kept)
+    out = ["#EXTM3U", f"#EXT-X-VERSION:{6 if has_map else 3}", f"#EXT-X-TARGETDURATION:{max(target, 1)}",
            f"#EXT-X-MEDIA-SEQUENCE:{kept[0][0] if kept else 0}"]
+    last_map = None
     for _, s, gap in kept:
         if gap:
             out.append("#EXT-X-DISCONTINUITY")
+        if s.get("map") and (gap or s["map"] != last_map):
+            out.append(s["map"])
+            last_map = s["map"]
         out += s["lines"]
         out.append(s["uri"])
     if ended:
@@ -168,17 +193,23 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def prepare(cmd: list) -> list:
-    """An ffmpeg command, ready to run here: the relay started if it reads through it; if the relay can't run,
-    the command reads Twitch directly again (ads and all, as before)."""
+    """An ffmpeg command, ready to run here: the relay started if it reads through it, and the command pointed at
+    this process's own relay (url() always writes PORT: the command may have been made by the app for the recorder
+    service). If the relay can't run, the command reads Twitch directly again (ads and all, as before)."""
     mark = f"http://127.0.0.1:{PORT}/hls.m3u8?u="
-    if not any(str(x).startswith(mark) for x in cmd) or ensure():
+    if not any(str(x).startswith(mark) for x in cmd):
         return cmd
+    if ensure():
+        here = f"http://127.0.0.1:{_port}/hls.m3u8?u="
+        return [here + str(x)[len(mark):] if str(x).startswith(mark) else x for x in cmd]
     return [urllib.parse.unquote(str(x)[len(mark):]) if str(x).startswith(mark) else x for x in cmd]
 
 
 def ensure() -> bool:
-    """Starts the relay in this process if it isn't running here or next to it already. True when it's there."""
-    global _server
+    """Starts the relay in this process if it isn't running here yet. True when it's there. When PORT is taken
+    (another copy of the app on this machine, or anything else), this process's relay takes any free port instead:
+    a relay in another process is never used, since it goes when that process stops."""
+    global _server, _port
     if _server:
         return True
     with _lock:
@@ -186,12 +217,12 @@ def ensure() -> bool:
             return True
         try:
             srv = ThreadingHTTPServer(("127.0.0.1", PORT), _Handler)
-        except OSError:              # the port is taken: fine if it's another copy of this relay
+        except OSError:
             try:
-                import httpx
-                return httpx.get(f"http://127.0.0.1:{PORT}/ping", timeout=3).text == "peakcut-adskip"
-            except Exception:  # noqa: BLE001
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            except OSError:
                 return False
+        _port = srv.server_address[1]
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True, name="adskip").start()
         _server = srv

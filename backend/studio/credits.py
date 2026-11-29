@@ -78,12 +78,14 @@ def on_clip(job, clip):
     if job.get("kind") != "live" or not enabled():
         return
     try:
-        spend(job["user"], 1)
-        job["charged"] = int(job.get("charged") or 0) + 1
+        job["charged"] = int(job.get("charged") or 0) + int(spend(job["user"], 1) or 0)
         p = profile(job["user"], fresh=True)
         if not p.get("unlimited") and p["left"] <= 0:
             from . import live
             s = live.SESSIONS.get(job["id"])
+            if s:
+                with s.lock:
+                    s.manual.clear()       # Clip-now requests not made yet: nothing is left to pay for them
             if s and not s.ended and not s.user_stopped:
                 s.stop(msg_out("Stopped: "))
     except Exception:  # noqa: BLE001 - never lose a clip over a billing hiccup
@@ -91,17 +93,23 @@ def on_clip(job, clip):
         traceback.print_exc()
 
 
-def spend(uid: str, n: int):
-    """Take n clips off the user's balance (once per finished video; once per clip of a live recording)."""
+def spend(uid: str, n: int) -> int:
+    """Take n clips off the user's balance (once per finished video; once per clip of a live recording), never more
+    than are left: clips_used never goes past clips_total (a balance that went past it would quietly eat clips
+    bought later). Returns how many came off."""
     if n <= 0:
-        return
+        return 0
     u = _user(uid)
     if not enabled() or not u or u.is_admin:
-        return
+        return 0
     with _lock:
         p = profile(uid, fresh=True)
         if p.get("missing"):
-            return
+            return 0
+        n = min(n, p["left"])
+        if n <= 0:
+            return 0
         _req("PATCH", "profiles?email=eq." + urllib.parse.quote(u.email.lower()),
              {"clips_used": int(p.get("clips_used") or 0) + n})
         _cache.pop(u.email, None)
+    return n

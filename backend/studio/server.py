@@ -1005,7 +1005,9 @@ def create_from_link(body: dict = Body(...)):
     # ClipHeist: the link is a stream that is on air (seen when it was looked up as it was typed). It is recorded and
     # clipped as it happens, and the answer is that recording. A live link not looked up yet takes the usual way
     # and is handed over to a recording when its turn comes (jobs._run_job).
-    if (media._PREVIEWS.get(url) or {}).get("is_live"):
+    # Only a channel's own link (or a YouTube broadcast on air) with no part chosen is recorded: a past-broadcast link
+    # (twitch.tv/videos/...) of a stream still running, or a chosen part, goes the usual way (live.records_link).
+    if (media._PREVIEWS.get(url) or {}).get("is_live") and live.records_link(url, body.get("options") or {}):
         try:
             meta = media.info(url)
         except Exception:  # noqa: BLE001 - the usual way says what is wrong with the link
@@ -1025,8 +1027,7 @@ def create_from_link(body: dict = Body(...)):
             job = jobs.clone_ready(ready, opts_in, creator=creator, watermark=bool(cred.get("watermark")))
             from . import credits
             try:
-                credits.spend(ctx.uid(), len(job["clips"]))
-                job["charged"] = len(job["clips"])
+                job["charged"] = credits.spend(ctx.uid(), len(job["clips"])) or 0
                 jobs.save(job)
             except Exception:  # noqa: BLE001
                 pass
@@ -2234,6 +2235,8 @@ def clip_now(jid: str, body: dict = Body(...)):
     _throttle("clipnow:" + ctx.uid(), 6, 60, "Give it a moment: your last clips are still being made.")
     if len(s.manual) >= 3:
         raise HTTPException(429, "Give it a moment: your last clips are still being made.")
+    if not s.room():      # ClipHeist: the clips left are already going to clips being made
+        raise HTTPException(402, "You're out of clips: the ones you had left are already being made.")
     try:
         s.clip_last(max(5, min(180, float(body.get("seconds", 30)))))
     except (ValueError, TypeError) as e:

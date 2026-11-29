@@ -117,7 +117,7 @@ check("with clips left it starts", (r.status_code, len(started)), (200, 3))
 check("free-plan recordings carry the watermark", bool(fjob and fjob.get("watermark")), True)
 spent, stops = [], []
 credits.enabled = lambda: True
-credits.spend = lambda uid, n: spent.append(n)
+credits.spend = lambda uid, n: (spent.append(n), n)[1]
 ses = live.SESSIONS.get(fj.get("id"))
 if ses:
     ses.user_stopped = False

@@ -17,7 +17,7 @@ def _root() -> Path:
 _lock = threading.RLock()
 
 DEFAULTS = {"name": "", "channel": "", "style": "bounce", "layout": "zoom", "captions": True, "min_len": 15, "max_len": 60,
-            "max_clips": 6, "min_score": 80, "auto_watch": False, "buffer_min": 20, "live_per_hour": 4, "ai_every_min": 3, "ai_only_on_spike": True, "auto_jump_pct": 60,
+            "max_clips": 6, "min_score": 80, "auto_watch": False, "buffer_min": 20, "live_per_hour": 4, "ai_every_min": 3, "auto_jump_pct": 60,
             "decide_mode": "both", "must_clip_min": 0, "min_gap_min": 2,
             "game": "", "hook_text": "", "description_text": "",
             "trigger_words": "clip that, clip it",
@@ -102,6 +102,7 @@ def _fix(c: dict) -> dict:
     c["channels"] = ch
     if not c.get("ai_every_min"):
         c["ai_every_min"] = DEFAULTS["ai_every_min"]   # "Auto" (0) is gone: jumps in loudness and chat are always checked
+    c.pop("ai_only_on_spike", None)    # went with "Auto": jump checks always come on top of the scheduled ones
     # Each AI check is paid for with the owner's own key, so how often it asks and whether a clip is forced every so
     # often stay exactly as each person set them; nothing here turns extra checks on.
     if c.get("channel") not in ch.values():
@@ -454,7 +455,7 @@ def _clean(data: dict) -> dict:
         if k in NUMERIC:
             lo, hi = NUMERIC[k]
             v = max(lo, min(hi, int(float(v))))
-        elif k in ("auto_watch", "autopost", "ai_only_on_spike"):
+        elif k in ("auto_watch", "autopost"):
             v = bool(v)
         elif k == "channels":
             v = {p: channel_link(str(u).strip()[:300]) for p, u in (v.items() if isinstance(v, dict) else []) if p in PLATFORMS and str(u).strip()}
