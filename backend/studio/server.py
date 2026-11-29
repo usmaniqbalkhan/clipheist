@@ -829,14 +829,38 @@ def _credits() -> dict:
     return p
 
 
-def _apply_credits(job, p):
-    """Cap the clip count at the balance and mark free-plan jobs for a watermark."""
+BOOKED = "Your clips left are already going to videos being made. Wait for them to finish, or get more clips on the Pricing page."
+
+
+def _left(p, leave_out=None) -> int:
+    """Clips left once what this person's videos in progress, copies and re-makes may still make is set aside."""
+    if p.get("unlimited"):
+        return 9999
+    return p["left"] - jobs.reserved_clips(ctx.uid(), leave_out)
+
+
+def _apply_credits(job, p, new=True):
+    """Cap the clip count at the balance not already set aside for other work, and mark free-plan jobs for a
+    watermark. Nothing left: a job just made is removed again, and the answer is 402."""
     if p.get("unlimited"):
         return
+    left = _left(p, leave_out=job)
+    if left <= 0:
+        if new:
+            jobs.delete(job["id"])
+        raise HTTPException(402, BOOKED)
     o = job["options"]
-    o["max_clips"] = max(1, min(int(o.get("max_clips") or 6), p["left"]))
+    o["max_clips"] = max(1, min(int(o.get("max_clips") or 6), left))
     job["watermark"] = bool(p.get("watermark"))
     jobs.save(job)
+
+
+def _one_more_clip() -> dict:
+    """A copy, or a clip moved to another moment, is a new clip: there must be one left for it."""
+    p = _credits()
+    if _left(p) <= 0:
+        raise HTTPException(402, BOOKED)
+    return p
 
 
 def _job_slots():
@@ -986,20 +1010,23 @@ def create_from_link(body: dict = Body(...)):
                 raise HTTPException(400, str(e))
     # Same link, same look, already clipped by anyone: hand over those clips at once instead of making them again.
     try:
-        opts_in = dict(body.get("options") or {})
-        if not cred.get("unlimited"):
-            opts_in["max_clips"] = max(1, min(int(opts_in.get("max_clips") or jobs.DEFAULTS["max_clips"]), cred["left"]))
-        ready = jobs.find_ready(url, opts_in, watermark=bool(cred.get("watermark")))
-        if ready:
-            job = jobs.clone_ready(ready, opts_in, creator=creator, watermark=bool(cred.get("watermark")))
-            from . import credits
-            try:
-                credits.spend(ctx.uid(), len(job["clips"]))
-                job["charged"] = len(job["clips"])
-                jobs.save(job)
-            except Exception:  # noqa: BLE001
-                pass
-            return jobs.public(job)
+        with _create_lock:           # the balance set aside for other videos is checked and taken together
+            opts_in = dict(body.get("options") or {})
+            left = _left(cred)
+            if not cred.get("unlimited"):
+                opts_in["max_clips"] = max(1, min(int(opts_in.get("max_clips") or jobs.DEFAULTS["max_clips"]), left))
+            ready = jobs.find_ready(url, opts_in, watermark=bool(cred.get("watermark")), creator=creator) if left > 0 else None
+            if ready:
+                job = jobs.clone_ready(ready, opts_in, creator=creator, watermark=bool(cred.get("watermark")))
+                from . import credits
+                try:
+                    job["charged"] = credits.spend(ctx.uid(), len(job["clips"]))
+                    for c in job["clips"]:
+                        c["charged"] = True
+                    jobs.save(job)
+                except Exception:  # noqa: BLE001
+                    pass
+                return jobs.public(job)
     except (ValueError, TypeError):
         pass
     try:
@@ -1065,8 +1092,9 @@ def create_from_file(file: UploadFile = File(...), options: str = Form("{}"), cr
         try:
             with _create_lock:
                 _job_slots()
+                cred = _credits()
                 job = jobs.create({"type": "file", "path": str(tmp), "name": name}, opts, enqueue=False, creator=creator or None)
-                _apply_credits(job, _credits())
+                _apply_credits(job, cred)
         except (ValueError, TypeError):
             raise HTTPException(400, "Those options aren't valid.")
         _disk.pop(ctx.uid(), None)
@@ -1229,9 +1257,10 @@ def upload_finish(upid: str):
         try:
             with _create_lock:
                 _job_slots()
+                cred = _credits()
                 job = jobs.create({"type": "file", "path": "", "name": meta["name"]}, meta["options"], enqueue=False,
                                   creator=meta["creator"] or None)
-                _apply_credits(job, _credits())
+                _apply_credits(job, cred)
         except (ValueError, TypeError):
             raise HTTPException(400, "Those options aren't valid.")
         dest = jobs.job_dir(job["id"]) / ("source" + meta["ext"])
@@ -1286,8 +1315,10 @@ def clip_anyway(jid: str):
     if (job.get("source") or {}).get("type") != "url" and not jobs._source_files(job):
         raise HTTPException(400, "The original upload is no longer on our server. Upload the video again to clip it.")
     _job_slots()
-    job["options"]["force"] = True
-    job.update(status="queued", stage="Waiting to look again", progress=0.0, error=None)
+    with _create_lock:               # ClipHeist: it makes new clips, so only as many as are left
+        _apply_credits(job, _credits(), new=False)
+        job["options"]["force"] = True
+        job.update(status="queued", stage="Waiting to look again", progress=0.0, error=None)
     jobs.enqueue(job)
     creators.log(job["creator"], f"Clip anyway asked for: {job.get('title') or 'a video'}") if job.get("creator") else None
     return jobs.public(job)
@@ -1303,7 +1334,11 @@ def rerender(jid: str, cid: str, body: dict = Body(...)):
         raise HTTPException(409, "This clip is still being made. Try again when it has finished.")
     _throttle("render:" + ctx.uid(), 20, 600, "That's a lot of re-makes in a short time. Wait a few minutes.")
     try:
-        jobs.request_render(jid, cid, body)
+        # ClipHeist: moved to another moment it is a new clip, and costs one; so does a clip that failed before it
+        # was ever charged (it is charged when it is made at last)
+        with _create_lock:
+            bill = (jobs.new_moment(clip, body) or bool(clip.get("bill"))) and not _one_more_clip().get("unlimited")
+            jobs.request_render(jid, cid, body, bill=bill)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     return jobs.public(job)
@@ -1363,7 +1398,8 @@ def copy_clip(jid: str, cid: str, body: dict = Body(...)):
         raise HTTPException(409, "This clip is still being made. Try again when it has finished.")
     _throttle("render:" + ctx.uid(), 20, 600, "That's a lot of re-makes in a short time. Wait a few minutes.")
     try:
-        new = jobs.copy_clip(jid, cid, body)
+        with _create_lock:           # ClipHeist: a copy is one more clip, so one must be left for it
+            new = jobs.copy_clip(jid, cid, body, bill=not _one_more_clip().get("unlimited"))
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     return {"job": jobs.public(job), "clip": new}

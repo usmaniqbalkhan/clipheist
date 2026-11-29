@@ -129,7 +129,7 @@ if ses:
     credits.on_clip(fjob, {"id": "clip02"})
     check("when the last clip is used the recording is stopped, with the reason", (spent, len(stops), "out of clips" in (stops or [""])[0]), ([1, 1], 1, True))
 credits.on_clip({"kind": "video", "user": me, "id": "v1"}, {"id": "clip01"})
-check("clips of ordinary videos are not charged one by one (they are charged when the video is done)", spent, [1, 1])
+check("clips of ordinary videos are not charged here (render_one charges each as it is made)", spent, [1, 1])
 
 print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
 sys.exit(1 if fails else 0)

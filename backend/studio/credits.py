@@ -73,17 +73,22 @@ def on_clip(job, clip):
         traceback.print_exc()
 
 
-def spend(uid: str, n: int):
-    """Take n clips off the user's balance (once per finished video; once per clip of a live recording)."""
+def spend(uid: str, n: int) -> int:
+    """Take n clips off the user's balance (once per clip made). Never past what is left: clips_used never goes
+    above clips_total. Returns how many were taken."""
     if n <= 0:
-        return
+        return 0
     u = _user(uid)
     if not enabled() or not u or u.is_admin:
-        return
+        return 0
     with _lock:
         p = profile(uid, fresh=True)
         if p.get("missing"):
-            return
+            return 0
+        n = min(n, p["left"])
+        if n <= 0:
+            return 0
         _req("PATCH", "profiles?email=eq." + urllib.parse.quote(u.email.lower()),
              {"clips_used": int(p.get("clips_used") or 0) + n})
         _cache.pop(u.email, None)
+        return n
