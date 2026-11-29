@@ -49,6 +49,10 @@ def msg_out(prefix="") -> str:
     return f"{prefix}You're out of clips. Get more at {_site('/pricing')}."
 
 
+# Clips are left on the balance, but all of them are already going to work being made (jobs.reserved_clips).
+BOOKED = "Your clips left are already going to videos and clips being made. Wait for them to finish, or get more clips on the Pricing page."
+
+
 def profile(uid=None, fresh=False) -> dict:
     """{plan, clips_total, clips_used, left, watermark, unlimited}"""
     if not enabled():
@@ -84,12 +88,15 @@ def on_clip(job, clip):
         p = profile(job["user"], fresh=True)
         if not p.get("unlimited") and p["left"] <= 0:
             from . import live
-            s = live.SESSIONS.get(job["id"])
-            if s:
-                with s.lock:
-                    s.manual.clear()       # Clip-now requests not made yet: nothing is left to pay for them
-            if s and not s.ended and not s.user_stopped:
-                s.stop(msg_out("Stopped: "))
+            # this recording, and any other one of this person's: none of them can make a clip now
+            mine = [live.SESSIONS.get(job["id"])] + [x for x in list(live.SESSIONS.values())
+                                                     if x.job.get("id") != job["id"] and x.job.get("user") == job["user"]]
+            for s in mine:
+                if s:
+                    with s.lock:
+                        s.manual.clear()       # Clip-now requests not made yet: nothing is left to pay for them
+                if s and not s.ended and not s.user_stopped:
+                    s.stop(msg_out("Stopped: "))
     except Exception:  # noqa: BLE001 - never lose a clip over a billing hiccup
         import traceback
         traceback.print_exc()

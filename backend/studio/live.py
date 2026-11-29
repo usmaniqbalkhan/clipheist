@@ -859,9 +859,10 @@ class Session:
 
     def room(self) -> bool:
         """ClipHeist: is there a clip left on the balance for one more clip of this recording? Each clip comes off
-        the balance when it is ready (credits.on_clip), so the clips still being made, and the Clip-now requests
-        waiting, in all of this person's recordings, are counted as spent already. True when the balance is
-        unlimited, or can't be read just now (a billing hiccup never costs a clip)."""
+        the balance when it is ready (credits.on_clip), so what this person is still owed is counted as spent
+        already: the clips being made and the Clip-now requests waiting in all of their recordings, and what their
+        videos being made may still make (jobs.reserved_clips, the same count a new video is checked against).
+        True when the balance is unlimited, or can't be read just now (a billing hiccup never costs a clip)."""
         from . import credits
         try:
             p = credits.profile(self.job["user"])
@@ -869,10 +870,7 @@ class Session:
             return True
         if p.get("unlimited"):
             return True
-        mine = [x for x in list(SESSIONS.values()) if x.job.get("user") == self.job.get("user") and not x.finished]
-        owed = sum(len(x.manual) + sum(1 for k in list(x.job.get("clips", []))
-                                       if k.get("status") in ("queued", "rendering") and not k.get("version")) for x in mine)
-        return int(p.get("left") or 0) - owed > 0
+        return int(p.get("left") or 0) - jobs.reserved_clips(self.job["user"]) > 0
 
     def _add_clip(self, c):
         if not self.room():
@@ -880,6 +878,7 @@ class Session:
             self._verdict({"t": round(c.get("end") or self.t_done), "transcript": c.get("score") or None, "reaction": None,
                            "trigger": c.get("reason")}, "Not clipped: you're out of clips")
             creators.log(self.job["creator"], "Clip skipped: you're out of clips")
+            self._stop_if_broke()
             return
         self.n += 1
         c.update(id=f"clip{self.n:03d}", style=self.settings["style"], layout=self.settings["layout"],
@@ -896,6 +895,23 @@ class Session:
             self.job["clips"].append(c)
         jobs.save(self.job)
         jobs.submit_live(lambda: self._render(c))
+
+    def _stop_if_broke(self):
+        """ClipHeist: the balance itself is used up (by another recording's clip, a video's, reused clips, or before
+        a restart): this recording stops, as credits.on_clip stops the one whose clip used the last clip. Otherwise
+        it would keep recording, listening and asking the AI with every clip refused. A balance only set aside for
+        clips still being made does not stop it: those may still fail and give the clips back."""
+        from . import credits
+        try:
+            p = credits.profile(self.job["user"], fresh=True)
+        except Exception:  # noqa: BLE001 - a billing hiccup never stops a recording
+            return
+        if p.get("unlimited") or int(p.get("left") or 0) > 0:
+            return
+        with self.lock:
+            self.manual.clear()          # Clip-now requests not made yet: nothing is left to pay for them
+        if not self.ended and not self.user_stopped:
+            self.stop(credits.msg_out("Stopped: "))
 
     def _render(self, clip):
         """Runs on the render worker: copy the needed buffer pieces, then make the clip."""
@@ -1329,6 +1345,8 @@ def start_session(creator: dict, url=None, watermark=False) -> dict:
             raise ValueError(credits.msg_signup())
         if bal["left"] <= 0:
             raise ValueError(credits.msg_out())
+        if bal["left"] - jobs.reserved_clips(ctx.uid()) <= 0:      # the same count a new video is checked against
+            raise ValueError(credits.BOOKED)
     job = jobs.create({"type": "live", "url": url, "name": f"{creator['name']} live"}, {}, enqueue=False,
                       creator=creator["id"], kind="live")
     job.update(status="live", stage="Connecting to the stream", lang=lang,
@@ -1437,7 +1455,8 @@ def _cant_pay() -> str:
         return ""
     if bal.get("missing"):
         return "sign in once on the ClipHeist website with this Google account to get your free clips"
-    return "you're out of clips" if int(bal.get("left") or 0) <= 0 else ""
+    # what is left once the clips still owed (videos being made, other recordings) are set aside, as start_session
+    return "you're out of clips" if int(bal.get("left") or 0) - jobs.reserved_clips(ctx.uid()) <= 0 else ""
 
 
 def _watch_one(c):
@@ -1446,17 +1465,12 @@ def _watch_one(c):
     try:
         if c["id"] in RESUMING or active_for(c["id"]) or len(active_mine()) >= config.MAX_LIVE_PER_USER:
             return
-        why, key = _cant_pay(), (ctx.uid(), c["id"])
-        if why:
-            if not _broke_noted.get(key):         # said once, not every round
-                _broke_noted[key] = True
-                creators.log(c["id"], f"Auto-record paused: {why}. It starts again by itself when you have clips.")
-            return
-        _broke_noted.pop(key, None)
         # the chosen channel first, then their other platforms
         urls = [c["channel"]] + [u for u in c.get("channels", {}).values() if u != c["channel"]]
         if c.get("skip_stream"):
-            # stopped by hand during this stream: not started again until they have gone offline once
+            # stopped by hand during this stream: not started again until they have gone offline once. Looked at
+            # before the balance, so going offline is still seen while out of clips (a top-up during their next
+            # stream then starts it)
             if any(profiles.live_shared(profiles.platform_of(u), u).get("live") for u in urls):
                 return
             fresh = creators.get(c["id"])
@@ -1464,6 +1478,13 @@ def _watch_one(c):
                 fresh.pop("skip_stream", None)
                 creators._write(fresh)
             return
+        why, key = _cant_pay(), (ctx.uid(), c["id"])
+        if why:
+            if not _broke_noted.get(key):         # said once, not every round
+                _broke_noted[key] = True
+                creators.log(c["id"], f"Auto-record paused: {why}. It starts again by itself when you have clips.")
+            return
+        _broke_noted.pop(key, None)
         for url in urls:
             if _start_wait(ctx.uid(), normalize(url)):
                 continue                                   # failed to start a moment ago: not again yet

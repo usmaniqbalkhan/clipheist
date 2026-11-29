@@ -163,6 +163,11 @@ with ctx.as_user(me):
 ses = live.SESSIONS[rec["id"]]
 
 # ---- live clips and the clip balance
+# the videos above were run by hand and stopped by the fakes, so they still say they are being made; the worker
+# would have marked them failed. Out of the way, or the clips they could still make are set aside (jobs.reserved_clips)
+for x in list(jobs._by_user.get(me, {}).values()):
+    if x.get("kind") == "video" and x.get("status") in ("queued", "running"):
+        x["status"] = "error"
 ROW = {"plan": "free", "clips_total": 3, "clips_used": 2}
 patches = []
 

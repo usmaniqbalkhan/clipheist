@@ -437,8 +437,9 @@ def _page(name, shared=False):
     in between (a proxy or CDN), only by the person's own browser."""
     headers = {"Cache-Control": ("public" if shared else "private") + ", no-cache"}
     if name == "sso.html":
-        # the hand-off page sends people back to the website (CLIPHEIST_SITE) when sign-in does not go through
-        html = (WEB / name).read_text(encoding="utf-8").replace("__CLIPHEIST_SITE__", SITE)
+        # the hand-off page sends people back to the website (CLIPHEIST_SITE) when sign-in does not go through,
+        # by the same rule as the server's own redirects (_site_start: the admins' page without the website)
+        html = (WEB / name).read_text(encoding="utf-8").replace("__CLIPHEIST_START__", _site_start())
         return HTMLResponse(html, headers={**headers, "ETag": '"' + hashlib.md5(html.encode()).hexdigest() + '"'})
     return FileResponse(WEB / name, headers=headers)
 
@@ -862,7 +863,7 @@ def _credits() -> dict:
     return p
 
 
-BOOKED = "Your clips left are already going to videos being made. Wait for them to finish, or get more clips on the Pricing page."
+from .credits import BOOKED  # noqa: E402 - the same words a recording refused this way says
 
 
 def _left(p, leave_out=None) -> int:
@@ -1370,8 +1371,10 @@ def rerender(jid: str, cid: str, body: dict = Body(...)):
     _throttle("render:" + ctx.uid(), 20, 600, "That's a lot of re-makes in a short time. Wait a few minutes.")
     try:
         # ClipHeist: moved to another moment it is a new clip, and costs one; so does a clip that failed before it
-        # was ever charged (it is charged when it is made at last). Trims and text edits need no balance at all.
-        need = jobs.new_moment(clip, body) or bool(clip.get("bill"))
+        # was ever charged (it is charged when it is made at last), a live one too: it has no bill of its own, as
+        # credits.on_clip charges it when its first version is ready. Trims and text edits need no balance at all.
+        need = (jobs.new_moment(clip, body) or bool(clip.get("bill"))
+                or (job.get("kind") == "live" and not clip.get("charged") and not clip.get("version")))
         cred = _credits() if need else None
         with _create_lock:
             bill = need and not cred.get("unlimited")

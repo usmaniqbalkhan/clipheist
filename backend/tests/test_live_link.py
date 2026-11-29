@@ -100,6 +100,11 @@ check("a stream whose channel can't be worked out is refused in plain words", (r
 
 for s in list(live.SESSIONS.values()):
     s.user_stopped = True                      # the first two recordings are over
+# nothing works on the queue here, so the videos pasted above still say they are waiting: out of the way, as if
+# made, or the clips they could still make are set aside from the balance below (jobs.reserved_clips)
+for x in list(jobs._by_user.get(me, {}).values()):
+    if x.get("kind") == "video" and x.get("status") in ("queued", "running"):
+        x["status"] = "done"
 credits.profile = lambda uid=None, fresh=False: {"plan": "free", "left": 0, "watermark": True, "unlimited": False}
 tw2 = "https://www.twitch.tv/another"
 LINKS[tw2] = dict(LINKS[tw], uploader="Another")

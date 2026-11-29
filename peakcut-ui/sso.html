@@ -40,7 +40,9 @@ function safeNext(next, origin) {
   } catch (e) { return "/app"; }
 }
 (async () => {
-  const SITE = "__CLIPHEIST_SITE__";          // the website (CLIPHEIST_SITE), filled in by the server
+  // where to sign in again, filled in by the server: the website's start page (CLIPHEIST_SITE), or the admins'
+  // sign-in page when that is not set (this app has no /start page)
+  const START = "__CLIPHEIST_START__";
   const h = new URLSearchParams(location.hash.slice(1));
   const token = h.get("t") || "";
   const next = safeNext(h.get("next"), location.origin);
@@ -50,10 +52,10 @@ function safeNext(next, origin) {
     const m = document.getElementById("msg");
     m.textContent = text;
     const a = document.createElement("a");
-    a.className = "btn"; a.href = SITE + "/start"; a.textContent = "Sign in again";
+    a.className = "btn"; a.href = START; a.textContent = "Sign in again";
     m.after(a);
   };
-  if (!token) { location.replace(SITE + "/start"); return; }
+  if (!token) { location.replace(START); return; }
   try {
     const r = await fetch("/api/auth/supabase", { method: "POST", headers: { "content-type": "application/json" },
                                                  body: JSON.stringify({ access_token: token }) });

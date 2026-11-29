@@ -249,7 +249,11 @@ def cancel(job) -> dict:
     job["cancel_asked"] = True
     for c in job["clips"]:
         if c.get("status") in ("queued", "rendering"):
-            c.update(status="dropped", error=None)        # not made: gone, not shown as a failed clip
+            # not made: gone, not shown as a failed clip. "stopped" also ends its work still going on in the
+            # background, so it is never finished (and charged) after the person said cancel
+            c.update(status="dropped", error=None, stopped="cancel")
+        elif c.get("status") == "error" and not c.get("stopped"):
+            c["stopped"] = "cancel"       # between two tries at its stretch (_fetch_piece): no next try
     _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
     return job
 
@@ -810,7 +814,9 @@ def _bill(job) -> bool:
 def reserved_clips(uid, leave_out=None) -> int:
     """ClipHeist: clips this person is owed but not charged for yet: what their videos in line or being made may
     still make, and the copies and re-made moments waiting. Taken off the balance before new work is accepted, so
-    several videos sent at once can never make more clips than are left."""
+    several videos sent at once can never make more clips than are left. A live recording's clips count too: each
+    one being made (charged when it is ready, credits.on_clip) and each Clip-now request waiting. This is the one
+    count for both: videos and recordings (live.Session.room) each see what the other still owes."""
     n = 0
     for j in list(_by_user.get(uid, {}).values()):
         if j is leave_out:
@@ -819,7 +825,15 @@ def reserved_clips(uid, leave_out=None) -> int:
         if j.get("kind") == "video" and j.get("status") in ("queued", "running"):
             n += max(0, int((j.get("options") or {}).get("max_clips") or 0) - sum(1 for c in clips if c.get("charged")))
         else:
-            n += sum(1 for c in clips if c.get("bill") and c.get("status") in ("queued", "rendering"))
+            # a billed copy or moved clip once (its bill), a live clip's first making once (no bill of its own)
+            live_first = j.get("kind") == "live"
+            n += sum(1 for c in clips if c.get("status") in ("queued", "rendering") and (
+                c.get("bill") or (live_first and not c.get("version") and not c.get("charged"))))
+            if live_first:
+                from . import live       # here, not at the top: live imports jobs
+                s = live.SESSIONS.get(j.get("id"))
+                if s and not s.finished:
+                    n += len(s.manual)
     return n
 
 
@@ -989,8 +1003,12 @@ def render_one(job, clip, words, audio=None):
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
     except Exception as e:  # noqa: BLE001
-        clip.update(status="error", error=safe.friendly(e, 400))
-        creators.log(job["creator"], f"Clip failed: {safe.friendly(e, 200)}")
+        if clip.get("stopped"):            # stopped from outside meanwhile: it says why (a cancelled one is dropped)
+            _as_stopped(clip)
+        else:
+            clip.update(status="error", error=safe.friendly(e, 400))
+        if clip.get("stopped") != "cancel":
+            creators.log(job["creator"], f"Clip failed: {clip['error'] if clip.get('stopped') else safe.friendly(e, 200)}")
     save(job)
 
 
@@ -998,11 +1016,25 @@ CLIP_MINUTES = float(config.env("PEAKCUT_CLIP_MINUTES", "15"))     # the longest
 LATE = "This clip took too long and was stopped. Open it and press Save and re-make to try again."
 
 
+STOPPED_EARLY = "The video stopped before this clip was made."
+
+
 def _stop_if_given_up(clip):
     """A clip the video stopped waiting for (_wait_for_clips) stays stopped: its work, still going on in the
-    background, must not bring it back as "rendering" or "done" after the video has finished and been counted."""
+    background, must not bring it back as "rendering" or "done" after the video has finished and been counted.
+    The same goes for a clip whose video was cancelled ("stopped": "cancel") or failed ("failed")."""
     if clip.get("stopped"):
         raise RuntimeError(LATE)
+
+
+def _as_stopped(clip):
+    """What a stopped clip shows once its own work ends: dropped when its video was cancelled, failed with the
+    reason otherwise. Never "done", so never charged."""
+    why = clip.get("stopped")
+    if why == "cancel":
+        clip.update(status="dropped", error=None)
+    else:
+        clip.update(status="error", error=STOPPED_EARLY if why == "failed" else LATE)
 
 
 def _wait_for_clips(job, futures, began, workers):
@@ -1252,15 +1284,14 @@ def _fetch_piece(job, clip, full_audio):
     for i, wait in enumerate(PIECE_TRIES):
         if wait:
             time.sleep(wait)
-            if job.get("cancel_asked"):
-                break
-        if clip.get("stopped"):        # the video stopped waiting for this clip: it stays failed
-            break
+        if clip.get("stopped"):        # the video stopped waiting for this clip, or was cancelled: no next try
+            _as_stopped(clip)
+            return
         clip.update(status="rendering" if clip.get("status") == "error" else clip.get("status"), error=None)
         clip.pop("yt_detail", None)
         _fetch_piece_once(job, clip, full_audio)
-        if clip.get("stopped"):        # given up on during this try: it keeps the message saying so
-            clip.update(status="error", error=LATE)
+        if clip.get("stopped"):        # given up on (or cancelled) during this try: it keeps the message saying so
+            _as_stopped(clip)
             return
         if clip.get("status") != "error":
             return
@@ -1547,7 +1578,7 @@ def _run_job(job):
                     _fetch_piece_once(job, clip, audio)
                     path = clip.get("src") if clip["status"] != "error" else None
                     if clip.get("stopped"):  # the video gave up on this clip meanwhile: it stays failed
-                        clip.update(status="error", error=LATE)
+                        _as_stopped(clip)
                     elif not path:           # not fetched here: Modal still makes it, with no webcam box
                         clip.update(status="rendering", error=None, remote=True)
                     if not path:
@@ -1571,6 +1602,8 @@ def _run_job(job):
                 clip["remote"] = True        # fetched and rendered on Modal in render_one
             else:
                 _fetch_piece(job, clip, audio)
+                if clip.get("stopped"):      # given up on, or its video cancelled, while its stretch was fetched
+                    return
         if clip.get("layout") == "gameplay" and not clip.get("facecam") and clip["status"] != "error":
             box = find_face(clip)
             if box:
@@ -1651,6 +1684,24 @@ def _run_job(job):
         if done_blocks < len(blocks):     # words past the last finished part are transcribed again
             cut = blocks[done_blocks][0] / 16000
             words = [w for w in words if w["s"] < cut]
+        # ClipHeist: a video started before clips were charged one by one (none of its clips says how it is paid
+        # for) was to be charged at its end, for the clips made. Charged the new way instead: the clips already
+        # made now, once, and the rest each as it is made (a failed or dropped one never is).
+        legacy = not job.get("charged") and not any(k in c for c in job["clips"] for k in ("bill", "charged", "paid_span"))
+        if legacy:
+            made = [c for c in job["clips"] if c.get("status") == "done"]
+            if made:
+                try:
+                    from . import credits
+                    credits.spend(job["user"], len(made))
+                    job["charged"] = len(made)
+                    for c in made:
+                        c["charged"] = True
+                except Exception:  # noqa: BLE001 - never lose a video over a billing hiccup
+                    traceback.print_exc()
+            for c in job["clips"]:
+                if c.get("status") not in ("done", "dropped"):
+                    c["bill"] = True          # charged once it is made, like any clip found now
         for c in job["clips"]:            # clips found before the restart that were not finished yet
             if c.get("status") not in ("done", "error", "dropped"):
                 c["status"] = "queued"
@@ -1839,7 +1890,8 @@ def _worker(quick_only=False):
         except Cancelled:
             for c in job["clips"]:
                 if c.get("status") in ("queued", "rendering"):
-                    c.update(status="dropped", error=None)        # not made: gone, not shown as a failed clip
+                    # not made: gone, not shown as a failed clip, and its work still going on is never finished
+                    c.update(status="dropped", error=None, stopped="cancel")
             _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
         except Exception as e:  # noqa: BLE001
             (Path(job["dir"]) / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
@@ -1848,7 +1900,8 @@ def _worker(quick_only=False):
             if kind == "job":
                 for c in job["clips"]:
                     if c.get("status") in ("queued", "rendering"):
-                        c.update(status="error", error="The video stopped before this clip was made.")
+                        # its work still going on is stopped too: a clip said to be failed is never made and charged
+                        c.update(status="error", error=STOPPED_EARLY, stopped="failed")
                 _set(job, status="error", error=safe.friendly(e), stage="Stopped")
                 creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
         finally:

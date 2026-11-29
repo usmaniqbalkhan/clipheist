@@ -117,7 +117,9 @@ def main() -> int:
                  ["tests/test_live_rules.py"]),
                 ("ClipHeist: clips asked for, same link made once, and the clip balance", ["tests/test_clip_credits.py"]),
                 ("ClipHeist: Polar refunds and plans on the website's webhook", ["tests/test_polar_webhook.py"]),
-                ("ClipHeist: clips made on Modal (bad requests, the wait, the webcam, ad breaks)", ["tests/test_modal_render.py"])]
+                ("ClipHeist: clips made on Modal (bad requests, the wait, the webcam, ad breaks)", ["tests/test_modal_render.py"]),
+                ("ClipHeist: after the merge review: Cancel charges nothing, videos and recordings share the balance, old "
+                 "videos charged once, every recording stops at zero, the hand-off without the website", ["tests/test_merge_review.py"])]
         for name, args in runs:
             print(f"\n=== {name} ===", flush=True)
             r = subprocess.run([sys.executable, *args], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
