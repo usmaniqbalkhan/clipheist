@@ -2500,10 +2500,15 @@ const PLAT = {
 // the posting apps in the top bar: each one's status at a glance, one click to connect or open it
 const APPS_BAR = {youtube: ["YouTube", "#FF0000", '<svg viewBox="0 0 24 24"><path fill="#fff" d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.5A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.55 15.57V8.43L15.82 12l-6.27 3.57z"/></svg>'], instagram: ["Instagram", "linear-gradient(45deg,#F58529,#DD2A7B,#8134AF)", '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 2.16c3.2 0 3.58.01 4.85.07 1.17.05 1.8.25 2.23.41.56.22.96.48 1.38.9.42.42.68.82.9 1.38.16.42.36 1.06.41 2.23.06 1.27.07 1.65.07 4.85s-.01 3.58-.07 4.85c-.05 1.17-.25 1.8-.41 2.23a3.7 3.7 0 0 1-.9 1.38c-.42.42-.82.68-1.38.9-.42.16-1.06.36-2.23.41-1.27.06-1.65.07-4.85.07s-3.58-.01-4.85-.07c-1.17-.05-1.8-.25-2.23-.41a3.7 3.7 0 0 1-1.38-.9 3.7 3.7 0 0 1-.9-1.38c-.16-.42-.36-1.06-.41-2.23C2.17 15.58 2.16 15.2 2.16 12s.01-3.58.07-4.85c.05-1.17.25-1.8.41-2.23.22-.56.48-.96.9-1.38.42-.42.82-.68 1.38-.9.42-.16 1.06-.36 2.23-.41C8.42 2.17 8.8 2.16 12 2.16zM12 5.84a6.16 6.16 0 1 0 0 12.32 6.16 6.16 0 0 0 0-12.32zm0 10.16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.4-11.85a1.44 1.44 0 1 0 0 2.88 1.44 1.44 0 0 0 0-2.88z"/></svg>'],
                   tiktok: ["TikTok", "#000", '<svg viewBox="0 0 24 24"><path fill="#fff" d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.3 0 .59.04.86.13v-3.5a6.37 6.37 0 0 0-.86-.05A6.34 6.34 0 0 0 3.15 15.7a6.34 6.34 0 0 0 10.86 4.43 6.3 6.3 0 0 0 1.81-4.43V8.73a8.2 8.2 0 0 0 4.77 1.52V6.8a4.85 4.85 0 0 1-1-.11z"/></svg>']};
-function appsBar() {      // one small button: the three apps' icons overlapping, and how many are connected
-  const accs = S.accounts || [], n = Object.keys(APPS_BAR).filter(k => accs.some(a => a.platform === k)).length;
-  const icons = Object.entries(APPS_BAR).map(([k, [name, bg, svg]]) =>
-    `<span class="ab-logo${accs.some(a => a.platform === k) ? " on" : ""}" style="background:${bg}" title="${name}">${svg}</span>`).join("");
+// The posting apps someone can use here: the ones set up on this server, and any they already have an account on
+// (so older posts still show). ClipHeist only offers YouTube, so Instagram and TikTok stay out of sight.
+const usablePlats = () => Object.keys(APPS_BAR).filter(p => (S.status?.connect || {})[p] || (S.accounts || []).some(a => a.platform === p));
+const platList = () => { const n = usablePlats().map(p => APPS_BAR[p][0]); return n.length > 1 ? n.slice(0, -1).join(", ") + " or " + n.at(-1) : n[0] || "YouTube"; };
+function appsBar() {      // one small button: the apps' icons overlapping, and how many are connected
+  const accs = S.accounts || [], plats = usablePlats(), n = plats.filter(k => accs.some(a => a.platform === k)).length;
+  if (!plats.length || postSoon()) return "";
+  const icons = plats.map(k => { const [name, bg, svg] = APPS_BAR[k];
+    return `<span class="ab-logo${accs.some(a => a.platform === k) ? " on" : ""}" style="background:${bg}" title="${name}">${svg}</span>`; }).join("");
   return `<button class="btn appsbtn" data-act="go" data-v="settings" data-t="apps" title="Connected apps"><span class="ab-stack">${icons}</span>${n ? `${n} connected` : "Connect apps"}</button>`;
 }
 const platLogo = k => `<span class="logo" style="background:${PLAT[k].bg};color:${PLAT[k].fg}">${PLAT[k].svg}</span>`;
@@ -2551,7 +2556,7 @@ const getVid = j => `<div class="getvid"><span class="nc-ic">${ic("down")}</span
 // Posting needs at least one platform's app set up on this server (Settings, Connected apps, by an admin). Until then
 // people who aren't admins see a short note instead of posting controls; the admin sees how to set it up.
 const postSoon = () => !S.status.user?.is_admin && !Object.values(S.status.connect || {}).some(Boolean);
-const soonBox = (t = "Posting straight to YouTube, TikTok and Instagram isn't set up on this server yet. An admin can set it up in Settings, Connected apps. For now, download the clip and copy its post text.") => `<div class="soonbox"><span class="pill">Not set up</span><span>${esc(t)}</span></div>`;
+const soonBox = (t = "Posting straight to YouTube isn't set up on this server yet. An admin can set it up in Settings, Connected apps. For now, download the clip and copy its post text.") => `<div class="soonbox"><span class="pill">Not set up</span><span>${esc(t)}</span></div>`;
 const since = ts => { const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
 function drawStream() {
   const box = $("#stream"); if (!box) return;
@@ -2638,7 +2643,7 @@ function openAcct() {
   const u = S.status.user;
   const on = S.status.accounts !== false;
   p.innerHTML = `${on ? `<div class="who2"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div>` : ""}
-    <button data-act="go" data-v="styles">${ic("film")}Styles</button><button data-act="go" data-v="settings">${ic("cog")}Settings</button><button data-act="go" data-v="usage">${ic("chart")}AI usage</button><button data-act="tour">${ic("play")}Take the tour</button>${S.status.links?.follow ? `<button data-act="feedback">${ic("chat")}Send feedback</button>` : ""}
+    <button data-act="go" data-v="styles">${ic("film")}Styles</button><button data-act="go" data-v="settings">${ic("cog")}Settings</button><button data-act="go" data-v="usage">${ic("chart")}AI usage</button><button data-act="tour">${ic("play")}Take the tour</button><button data-act="feedback">${ic("chat")}Send feedback</button>
     ${on ? `<button class="danger" data-act="logout">${ic("signout")}Sign out</button>` : ""}`;
   openPop(p, $("[data-act=acctmenu]"));
 }
@@ -2683,12 +2688,25 @@ async function checkNew(first) {
     lastNotice = Math.max(lastNotice, top); localStorage.setItem("lastNotice", lastNotice);
   } catch {}
 }
-/* feedback goes to the maker's Instagram. A problem's message is copied first, so it can be pasted there. */
-async function openFeedback(kind = "bug", context = "") {
-  const url = S.status?.links?.follow;
-  if (!url) return toast(context ? "Copy this message and open an issue on GitHub." : "There's no feedback link on this server.");
-  if (context) { try { await navigator.clipboard.writeText(context); toast("The problem is copied. Paste it in your message.", "ok"); } catch {} }
-  window.open(url, "_blank", "noopener");
+/* feedback goes to the admins' inbox (Admin, Feedback). A problem's message goes along with it. */
+function openFeedback(kind = "bug", context = "") {
+  const d = $("#formdlg"); if (d.open) return;
+  d.innerHTML = `<form method="dialog" class="dlg"><h2>Send feedback</h2><p class="help">${context ? "Tell us what you were doing. The problem's message is sent with it." : "A problem, an idea or anything else. The ClipHeist team reads every message."}</p>
+    <label class="f">What is it<select id="fb_kind">${opts({bug: "A problem", idea: "An idea", other: "Something else"}, kind)}</select></label>
+    <label class="f">Your message<textarea id="fb_msg" rows="5" maxlength="4000" placeholder="${context ? "What happened?" : "Write it here"}"></textarea></label>
+    ${context ? `<p class="sub">${esc(context.slice(0, 300))}</p>` : ""}
+    <div class="dlg-foot"><button class="btn" value="no" formnovalidate>Cancel</button><button class="btn primary" value="yes">${ic("send")}Send</button></div></form>`;
+  $("form", d).addEventListener("submit", async ev => {
+    if (ev.submitter?.value !== "yes") return;
+    ev.preventDefault();
+    const msg = $("#fb_msg").value.trim() || (context ? "(no words added)" : "");
+    try {
+      await send("/api/feedback", {kind: $("#fb_kind").value, message: msg, page: location.pathname, context});
+      d.close(); toast("Thanks, we got it.", "ok");
+    } catch (e) { toast(e.message, "bad"); }
+  });
+  d.onclose = () => { if (!d.open) d.innerHTML = ""; };
+  d.returnValue = "no"; d.showModal(); setTimeout(() => $("#fb_msg")?.focus(), 0);
 }
 function updateHow() {
   const up = S.status?.update, d = $("#formdlg"); if (!up || d.open) return;
@@ -2738,15 +2756,17 @@ function drawShell() {  const nav = (v, icon, label, extra = "") => `<button cla
         : liveOn(c).length ? `<span class="sb-tag" title="Live on ${esc(liveOn(c).map(([k]) => PLAT[k].name).join(" and "))}"><i></i>Live</span>` : "")).join("") +
     dzSuggest() +
     `<button class="nav-item" data-act="newcreator" title="New creator">${ic("plusc")}<span class="label">New streamer</span></button>` +
-    (() => { const cr = S.status.credits; const n = cr && !cr.unlimited ? cr.left : null;
-      return `<a class="nav-item" href="https://clipheist.site/pricing" title="Plans" style="text-decoration:none">${ic("bolt")}<span class="label">${n === null ? "Get more clips" : `${n} clip${n === 1 ? "" : "s"} left · ${esc((cr.plan || "free").replace(/^./, m => m.toUpperCase()))}`}</span>${n !== null && n <= 3 ? `<span class="count" style="background:var(--brand);color:#000">Top up</span>` : ""}</a>`; })() +
+    (() => { const cr = S.status.credits, site = S.status.site; const n = cr && !cr.unlimited ? cr.left : null;
+      if (!site) return "";                       // no website to buy clips on (a local run)
+      if (cr && cr.missing) return `<a class="nav-item" href="${esc(site)}/start" title="Get your free clips" style="text-decoration:none">${ic("bolt")}<span class="label">Sign in at the website to get your free clips</span></a>`;
+      return `<a class="nav-item" href="${esc(site)}/pricing" title="Plans" style="text-decoration:none">${ic("bolt")}<span class="label">${n === null ? "Get more clips" : `${n} clip${n === 1 ? "" : "s"} left · ${esc((cr.plan || "free").replace(/^./, m => m.toUpperCase()))}`}</span>${n !== null && n <= 3 ? `<span class="count" style="background:var(--brand);color:#000">Top up</span>` : ""}</a>`; })() +
     (S.status.user?.role === "admin" && S.status.accounts !== false ? `<h4><span>Owner</span></h4><a class="nav-item" href="/admin" title="Admin dashboard" style="text-decoration:none">${ic("shield")}<span class="label">Admin dashboard</span></a>` : ""));
   const st = S.status;
   const k = S.status.ai;
   put($("#foot"), (false ? `<button class="ai-card ${S.view === "usage" ? "on" : ""}" data-act="go" data-v="usage" title="${k.ready ? `AI: ${esc(k.provider || "ready")}, ${k.today_calls || 0} calls today` : "The AI is not set up"}">
       <span class="ai-ic">${ic("bolt")}</span><span class="ai-tx"><small>AI</small><b>${k.ready ? esc(k.provider || "Ready") : "Not set up"}</b></span>${k.ready ? `<span class="ai-n">${(k.today_calls || 0).toLocaleString()} today</span>` : ""}</button>` : "") +
     (S.status.user ? `<div class="me"><button class="me-btn" data-act="acctmenu" aria-haspopup="menu" aria-expanded="false">${meAvatar(S.status.user)}
-      <span class="who">${S.status.accounts === false ? `<b>Settings</b><span>Connected YouTube</span>` : `<b>${esc(S.status.user.name)}</b><span>${esc(S.status.user.email)}</span>`}</span></button>
+      <span class="who">${S.status.accounts === false ? `<b>Settings</b><span>${(S.accounts || []).some(a => a.platform === "youtube") ? "YouTube connected" : "Apps, AI and storage"}</span>` : `<b>${esc(S.status.user.name)}</b><span>${esc(S.status.user.email)}</span>`}</span></button>
       <button class="icon-btn bell" data-act="bell" title="Notifications" aria-label="Notifications${S.status.unread ? `, ${S.status.unread} new` : ""}" aria-haspopup="dialog">${ic("bell")}${S.status.unread ? `<span class="dotn">${S.status.unread > 9 ? "9+" : S.status.unread}</span>` : ""}</button></div>` : ""));
   const c = creator();
   const recording = S.creators.filter(x => x.live_job).length;
@@ -2941,14 +2961,15 @@ const WN_TITLE = "The big update";
 const WN = [
   {ic: "sliders", art: "styles", t: "Styles", tag: "New", d: "Captions, heading and layout in one style. Use a ready-made one or make your own, with new fonts and emoji."},
   {ic: "user", art: "cam", t: "The streamer's cam, found for you", tag: "New", d: "ClipHeist finds the cam in the stream. Or draw it, with round corners and a border."},
-  {ic: "chat", art: "lang", t: "Captions in your language", tag: "New", d: "Hinglish, Urdu, Hindi, Spanish and more. Translating captions needs a Gemini key."},
+  {ic: "chat", art: "lang", t: "Captions in your language", tag: "New", d: "Hinglish, Urdu, Hindi, Spanish and more."},
   {ic: "radio", t: "Live now", tag: "New", d: "See who is streaming right now on Twitch and Kick, and start clipping them in one click."},
   {ic: "crown", t: "Campaigns", tag: "New", d: "Clipping campaigns you can earn from, and clips that follow a campaign's rules and post by themselves."},
-  {ic: "cal", t: "Schedule", tag: "New", d: "Every post on YouTube, Instagram and TikTok by day and time, in a week view or a list."},
+  {ic: "cal", t: "Schedule", tag: "New", post: true, d: "Every post by day and time, in a week view or a list."},
   {ic: "rec", t: "Steadier live recording", tag: "Better", d: "Twitch ad breaks are left out, recordings carry on after a restart, and a stuck recording says why."},
-  {ic: "plug", t: "Instagram for newer Meta apps", tag: "Better", d: "Connect Instagram through Facebook Login for Business with your own app's login configuration id."},
+  {ic: "plug", t: "Instagram for newer Meta apps", tag: "Better", plat: "instagram", d: "Connect Instagram through Facebook Login for Business with your own app's login configuration id."},
 ];
-const wnList = () => WN.filter(x => !x.post || !postSoon());
+// plat: only shown where that app can be connected on this server
+const wnList = () => WN.filter(x => (!x.post || !postSoon()) && (!x.plat || (S.status?.connect || {})[x.plat]));
 const WN_ART = {
   styles: `<div class="wa-phones"><i class="wa-ph"><b class="wa-cap a">THIS IS</b></i><i class="wa-ph mid"><b class="wa-hook">BIG MOMENT</b><b class="wa-cap b">INSANE</b></i><i class="wa-ph"><b class="wa-cap c">no way</b></i></div>`,
   play: `<div class="wa-phones"><i class="wa-ph play"><span class="wa-tri"></span><b class="wa-cap a">WAIT</b><span class="wa-bar"><i></i></span></i></div>`,
@@ -3238,7 +3259,7 @@ const cpgLook = e => { const d = S.cpg[e.key]; if (!d) return e;      // the cam
 const AP_GAPS = [[0, "As soon as made"], [60, "1 hour"], [180, "3 hours"], [300, "5 hours"], [720, "12 hours"], [1440, "1 day"]];
 function cpgAuto(e) {
   const a = {on: false, accounts: [], min_score: 70, gap_min: 300, cap: 6, ...(e.autopost || {})}, k = esc(e.key), accs = S.accounts || [];
-  if (!accs.length) return `<div class="ce-empty">${ic("plug")}<span>Connect YouTube, Instagram or TikTok to post by itself.</span><button class="btn sm" data-act="go" data-v="settings" data-t="apps">Connect</button></div>`;
+  if (!accs.length) return `<div class="ce-empty">${ic("plug")}<span>Connect ${esc(platList())} to post by itself.</span><button class="btn sm" data-act="go" data-v="settings" data-t="apps">Connect</button></div>`;
   const chip = (f, v, label, on) => `<button type="button" class="cpg-chip${on ? " on" : ""}" data-act="cpgap" data-key="${k}" data-f="${f}" data-v="${v}">${label}</button>`;
   const names = accs.filter(x => a.accounts.includes(x.id)).map(x => x.name);
   const gap = AP_GAPS.find(([v]) => v === a.gap_min)?.[1] || `${Math.round(a.gap_min / 60)} hours`;
@@ -3447,16 +3468,18 @@ function remember(v, tab, how = "push") {
 addEventListener("popstate", e => {
   const [v, tab] = fromPath(location.pathname); go(v, tab, true);
 });
+const CTABS = ["clips", "setup", "campaign"];        // a streamer's tabs
+const subTab = (v = S.view) => v.startsWith("c:") ? S.ctab : v === "settings" ? S.stab : v === "campaigns" ? S.cpv : v === "discover" ? S.dzv : v === "styles" ? S.styv : null;   // the part of the address after the page
 function go(v, tab, fromHistory) {
   if (v.startsWith("c:") && !S.creators.some(c => "c:" + c.id === v)) v = "overview";
-  S.view = v; if (tab) S.ctab = tab; else if (!v.startsWith("c:")) S.ctab = "clips";
+  S.view = v; S.ctab = !v.startsWith("c:") ? "clips" : CTABS.includes(tab) ? tab : CTABS.includes(S.ctab) ? S.ctab : "clips";
   if (v === "settings" && tab === "templates") v = "styles";                  // old links
   if (v === "settings") S.stab = setTabs().some(x => x[0] === tab) ? tab : setTabs()[0][0];
   if (v === "styles") S.styv = tab || ""; else S.tplEdit = null;
   if (v === "styles" && !tab) S.tplEdit = null;
   if (v === "campaigns") S.cpv = tab && tab !== "clips" ? tab : S.cpv && !fromHistory ? S.cpv : "find";
   if (v === "discover") S.dzv = tab === "mine" ? "mine" : "find";
-  if (!fromHistory) remember(v, v.startsWith("c:") ? S.ctab : v === "settings" ? S.stab : v === "campaigns" ? S.cpv : v === "discover" ? S.dzv : v === "styles" ? S.styv : null);
+  if (!fromHistory) remember(v, subTab(v));
   localStorage.setItem("view", v);
   $("#app").classList.remove("open");
   const view = $("#view");
@@ -3483,7 +3506,7 @@ function go(v, tab, fromHistory) {
   if (v === "overview") loadOverview();
 }
 function setTab(t) {
-  S.ctab = t;
+  S.ctab = t = CTABS.includes(t) ? t : "clips";
   if (S.view.startsWith("c:")) remember(S.view, t, "replace");
   drawShell();
   $("#cbody").innerHTML = t === "clips" ? `<div id="campbar"></div><div id="live"></div><div id="add"></div><div id="jobs"></div>` : t === "setup" || t === "campaign" ? `<div id="cform"></div>` : `<div id="clog"></div>`;
@@ -4481,7 +4504,7 @@ function campFlow(c, e) {
     ["user", "Add to streamer", "Its logo, text and hashtags go on that streamer's clips.", one ? `For ${c.name}` : all.length ? "Added" : "", one || all.length > 0],
     ["check", "Set it up", "Add its logo and hashtags, then save.", one ? (e.ready === false ? "" : "Ready") : all.some(({y}) => y.ready !== false) ? "Ready" : "", one ? e.ready !== false : all.some(({y}) => y.ready !== false)],
     ["scissors", "Make clips", "From a live stream or a video. ClipHeist picks the best moments.", tot.made ? `${tot.made} made` : "", tot.made > 0],
-    ["cal", "Post", "Plan when each clip goes out on YouTube, Instagram and TikTok.", tot.posted ? `${tot.posted} posted` : tot.planned ? `${tot.planned} planned` : "", tot.posted > 0],
+    ["cal", "Post", `Plan when each clip goes out on ${platList().replace(" or ", " and ")}.`, tot.posted ? `${tot.posted} posted` : tot.planned ? `${tot.planned} planned` : "", tot.posted > 0],
 ];
   const next = steps.findIndex(x => !x[4]);
   if (next < 0) return "";
@@ -4733,12 +4756,12 @@ function drawSchedule() {
         <button class="btn icon sm ghost" data-act="schweek" data-n="-1" aria-label="Back"><span class="flip">${ic("arrowr")}</span></button><button class="btn sm ghost" data-act="schweek" data-n="0">Today</button>
         <button class="btn icon sm ghost" data-act="schweek" data-n="1" aria-label="Next">${ic("arrowr")}</button></div>
       <b class="sch-range">${esc(range)}</b>
-      <div class="sch-filters">${sel("plat", "Platform", [["", "All platforms"], ...Object.entries(APPS_BAR).map(([k, a]) => [k, a[0]])])}
+      <div class="sch-filters">${sel("plat", "Platform", [["", "All platforms"], ...usablePlats().map(k => [k, APPS_BAR[k][0]])])}
         ${cps.length ? sel("camp", "Campaign", [["", "All campaigns"], ["-", "No campaign"], ...[...new Map(cps.map(x => [x.e.key, x.e.name])).entries()]]) : ""}
         <button class="btn sm ${d.paused ? "primary" : ""}" data-act="schpause">${ic(d.paused ? "play" : "pause")}${d.paused ? "Resume" : "Pause"}</button></div></div>`;
   const note = d.paused ? `<div class="sch-note">${ic("pause")}<span>Posting is paused. Nothing goes out until you resume, except posts you send with Post now.</span></div>` : "";
   if (!accs.length && !(d.posts || []).length) {
-    return put(box, `<div class="sch-wrap">${tools}<div class="empty"><img src="/brand/favicon.svg?v=2" alt=""><b>Connect an account to start scheduling</b>Connect YouTube, Instagram or TikTok, then plan your clips here.
+    return put(box, `<div class="sch-wrap">${tools}<div class="empty"><img src="/brand/favicon.svg?v=2" alt=""><b>Connect an account to start scheduling</b>Connect ${esc(platList())}, then plan your clips here.
       <button class="btn primary" style="margin-top:12px" data-act="go" data-v="settings" data-t="apps">${ic("plug")}Connect accounts</button></div></div>`);
   }
   const today = schKey(Date.now()), by = {}, plats = [...new Set(accs.map(a => a.platform))], cnt = {};
@@ -4783,7 +4806,7 @@ function schActs(p, small) {
 const schClips = () => S.jobs.flatMap(j => j.clips.filter(c => c.status === "done").map(c => ({j, c, cp: campOf(j)})));
 function schAddOpen(t, hh) {
   const s = schState(), d = $("#schdlg"), accs = s.data?.accounts || [], day = new Date(+t);
-  if (!accs.length) return toast("Connect YouTube, Instagram or TikTok first.", "bad");
+  if (!accs.length) return toast(`Connect ${platList()} first.`, "bad");
   const clips = schClips();
   const soon = new Date(Math.ceil(Date.now() / 300000) * 300000);
   const today = schKey(+t) === schKey(Date.now());
@@ -5661,7 +5684,7 @@ document.addEventListener("change", async e => {
 const setTabs = () => [
   ...(S.status.user?.is_admin ? [["ai", "AI", "bolt", "Your AI service, model and key"]] : []),
   ...(S.status.accounts === false ? [] : [["profile", "Profile", "user", "Your name, email and how you sign in"],
-                                          ["security", "Security", "lock", "Password and signing out"]]),
+                                          ["security", "Security", "lock", S.status.site_login && !S.status.user?.is_admin ? "Signing out and your account" : "Password and signing out"]]),
   ["apps", "Connected apps", "plug", "Where your clips get posted"],
   ...(S.status.user?.is_admin ? [["speech", "Speech models", "chat", "The languages ClipHeist can hear"],
                                  ["storage", "Storage", "folder", "Where videos and clips are kept"]] : [])];
@@ -5719,11 +5742,13 @@ async function drawSettings() {
         ${me.google ? `<p class="sub">Your name and picture come from your Google account.</p>` : ""}</section>`;
     }
     if (tab === "security") {
-      body.innerHTML = `<section class="set-sec"><h2>Password</h2><p class="help">${me.has_password ? "Change the password you use to sign in. Other devices are signed out when you do." : me.google ? "You sign in with Google. You can also set a password, to sign in with your email." : ""}</p>
+      // with sign-in on the website, only admins sign in with a password here (everyone else uses Google there)
+      const pwOk = me.is_admin || !S.status.site_login;
+      body.innerHTML = `${pwOk ? `<section class="set-sec"><h2>Password</h2><p class="help">${me.has_password ? "Change the password you use to sign in. Other devices are signed out when you do." : me.google ? "You sign in with Google. You can also set a password, to sign in with your email." : ""}</p>
           <div class="fields narrow">${me.has_password ? `<label class="f">Current password<input id="pw_cur" type="password" autocomplete="current-password"></label>` : ""}
             <label class="f">${me.has_password ? "New password" : "Password"}<input id="pw_new" type="password" autocomplete="new-password" placeholder="At least 8 characters"></label></div>
           <div class="row" style="margin-top:14px"><button class="btn primary" data-act="pwsave">${me.has_password ? "Change password" : "Set password"}</button>
-            ${me.has_password ? `<a class="btn ghost" href="/reset">Forgot it?</a>` : ""}</div></section>
+            ${me.has_password ? `<a class="btn ghost" href="/reset">Forgot it?</a>` : ""}</div></section>` : ""}
         <section class="set-sec"><h2>Sessions</h2><p class="help">Sign out on this device.</p>
           <button class="btn" data-act="logout">${ic("signout")}Sign out</button></section>
         <section class="set-sec"><h2 style="color:var(--bad)">Delete account</h2><p class="help">Removes your account and everything in it for good: creators, recordings, videos, clips and history.</p>
@@ -5821,11 +5846,11 @@ async function ytCookiesCard(logo) {
 async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
 
 /* ============================================================ clip editor */
-function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; drawClipDlg(true); $("#clipdlg").showModal(); }
+function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; D.fin = ""; drawClipDlg(true); $("#clipdlg").showModal(); }
 function drawClipDlg(full) {
   const j = jobOf(D.jid), c = j?.clips.find(x => x.id === D.cid), dlg = $("#clipdlg");
   if (!c) { if (dlg.open) dlg.close(); return; }
-  const m = `/media/${j.id}/`, sig = c.status + c.version;
+  const m = `/media/${j.id}/`, sig = c.status + c.version, fin = ["done", "error"].includes(c.status) ? c.status : "busy";
   const stage = c.status === "done" ? `<div class="vp"><video src="${m}${esc(c.file)}?v=${c.version}" poster="${m}${esc(c.cover)}?v=${c.version}" autoplay playsinline></video>
       <button type="button" class="vp-big" aria-label="Play">${VP.play}</button>
       <div class="vp-bar"><button type="button" class="vp-b vp-pp" aria-label="Play or pause">${VP.pause}</button>
@@ -5870,8 +5895,17 @@ function drawClipDlg(full) {
           <button class="btn sm ghost" data-act="delclip" data-j="${j.id}" data-c="${esc(c.id)}">${ic("trash")}Delete</button></div>
       </div></div>`;
     cdCal(); schTp(); cdLabel(); vpWire();
+  } else if (D.fin && D.fin !== fin) {
+    // made (or failed) while the editor was open: Style, posting and Download only exist in the full panel.
+    // What was typed in the post text is kept.
+    const tx = {}, foc = document.activeElement?.dataset?.tx;
+    $$("#clipdlg [data-tx]").forEach(i => tx[i.dataset.tx] = i.value);
+    drawClipDlg(true);
+    $$("#clipdlg [data-tx]").forEach(i => { if (i.dataset.tx in tx) i.value = tx[i.dataset.tx]; });
+    if (foc) $(`#clipdlg [data-tx="${foc}"]`)?.focus();
+    return;
   } else if (D.sig !== sig) { $("#stage").innerHTML = stage; vpWire(); }
-  D.sig = sig;
+  D.sig = sig; D.fin = fin;
   put($("#dposts"), c.status === "done" ? clipWhere(c, true) : "");
 }
 // The clip as it will look with the changes, drawn over its own cover frame: the video band where the layout puts it,
@@ -6174,7 +6208,7 @@ document.addEventListener("click", async e => {
       const tags = saved.fixed_description ? "" : (c.hashtags || []).filter(h => !(c.description || "").includes("#" + h)).map(h => "#" + h).join(" ");
       await navigator.clipboard.writeText([c.title, c.description, tags, foot].filter(Boolean).join("\n\n")); return toast("Post text copied", "ok");
     }
-    if (a === "logout") { await api("/api/auth/logout", {method:"POST"}); location.href = "https://clipheist.site/?signout=1"; return; }
+    if (a === "logout") { await api("/api/auth/logout", {method:"POST"}); location.href = (S.status.site || "") + "/?signout=1"; return; }
     if (a === "pwsave") {
       await send("/api/auth/password", {current:$("#pw_cur")?.value || "", new:$("#pw_new").value});
       toast("Password changed. Other devices were signed out.", "ok"); return drawSettings();
@@ -6595,9 +6629,9 @@ $("#main").addEventListener("scroll", () => $(".topbar").classList.toggle("stuck
   }
   if (q.get("verified")) { history.replaceState(null, "", location.pathname); setTimeout(() => toast("Email confirmed. You're ready to clip.", "ok"), 300); }
   if (q.get("verify_error")) { history.replaceState(null, "", location.pathname); setTimeout(() => toast(q.get("verify_error"), "bad"), 300); }
-  if (location.pathname.startsWith("/app/")) { const [v, tab] = fromPath(location.pathname); S.view = v; S.ctab = tab; }  // the address decides, before anything loads
+  if (location.pathname.startsWith("/app/")) { const [v, tab] = fromPath(location.pathname); S.view = v; S.ctab = v.startsWith("c:") && CTABS.includes(tab) ? tab : "clips"; }  // the address decides, before anything loads
   await tick();
-  { const [v, tab] = location.pathname.startsWith("/app/") ? fromPath(location.pathname) : ["overview", "clips"]; go(v, tab, true); remember(S.view, S.ctab, "replace"); }
+  { const [v, tab] = location.pathname.startsWith("/app/") ? fromPath(location.pathname) : ["overview", "clips"]; go(v, tab, true); remember(S.view, subTab(), "replace"); }
   try {  // a link pasted on the home page before signing up
     const link = sessionStorage.getItem("peakcut_link");
     if (link) { sessionStorage.removeItem("peakcut_link"); go("overview"); $("#url").value = link; onLink($("#url")); $("#url").focus(); toast("Your link is ready. Press Make clips.", "ok"); }

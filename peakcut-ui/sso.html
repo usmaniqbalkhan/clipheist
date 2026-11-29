@@ -29,12 +29,21 @@
   <p id="msg">Opening your clips…</p>
 </div>
 <script>
+// Where to go once signed in: only a path on this app. Browsers read "\" as "/" and drop tabs and line breaks, so
+// "/\evil.example" or "/<tab>/evil.example" would leave the site; anything like that, or not a path, opens /app.
+function safeNext(next, origin) {
+  next = String(next || "/app").slice(0, 200);
+  if (!/^\/(?![\/\\])[^\\\s]*$/.test(next)) return "/app";
+  try {
+    const u = new URL(next, origin);
+    return u.origin === origin ? u.pathname + u.search + u.hash : "/app";
+  } catch (e) { return "/app"; }
+}
 (async () => {
-  const SITE = "https://clipheist.site";
+  const SITE = "__CLIPHEIST_SITE__";          // the website (CLIPHEIST_SITE), filled in by the server
   const h = new URLSearchParams(location.hash.slice(1));
   const token = h.get("t") || "";
-  let next = h.get("next") || "/app";
-  if (!next.startsWith("/") || next.startsWith("//")) next = "/app";
+  const next = safeNext(h.get("next"), location.origin);
   history.replaceState(null, "", "/sso");           // the token never stays in the address bar or history
   const fail = (text) => {
     document.getElementById("spin").remove();

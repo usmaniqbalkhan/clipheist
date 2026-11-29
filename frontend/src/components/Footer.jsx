@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { CountdownBoxes, DEAL_ENDS } from './Countdown.jsx';
+import { CountdownBoxes, DEAL_ENDS, DealOnly } from './Countdown.jsx';
 import { APP_HOME, goToApp, useAuth, PLAN_NAMES, clipsLeft } from './AuthContext.jsx';
 
 const GoogleG = () => (
@@ -40,6 +40,8 @@ function StartBlock() {
   );
 }
 
+export const CONTACT_EMAIL = 'contactusmaniqbal@gmail.com';
+
 // Waitlist + links footer. `base` works like in Navbar: '' on the landing page, '/' elsewhere.
 export default function Footer({ base = '' }) {
   const href = (hash) => `${base}${hash}`;
@@ -52,11 +54,13 @@ export default function Footer({ base = '' }) {
               <div className="footer-signup-holder">
                 <div className="title-small">Open now</div>
                 <h2 className="split-words-light">Get in before the heist.</h2>
-                <p className="lead">Turn your GTA 6 streams into captioned vertical clips. Launch price 40% off until Sunday.</p>
+                <p className="lead">Turn your GTA 6 streams into captioned vertical clips.<DealOnly> Launch price 40% off until Sunday.</DealOnly></p>
                 <StartBlock />
                 <div className="footer-perks"><span>3 free clips</span><span>No subscription</span><span>48-hour refund</span></div>
-                <div className="title-small footer-count-label">Launch price ends in</div>
-                <CountdownBoxes target={DEAL_ENDS} className="footer-count" label="Launch price ends in" />
+                <DealOnly>
+                  <div className="title-small footer-count-label">Launch price ends in</div>
+                  <CountdownBoxes target={DEAL_ENDS} className="footer-count" label="Launch price ends in" />
+                </DealOnly>
               </div>
               <div>
                 <div className="footer-content">
@@ -69,29 +73,20 @@ export default function Footer({ base = '' }) {
                     <div className="nav-link-wrapper"><a href={href('#faq')} className="footer-link">FAQ</a><div className="nav-line"></div></div>
                   </div>
                   <div className="footer-block">
-                    <div className="title-small">Social</div>
-                    <div className="nav-link-wrapper"><a href="#" className="footer-link">TikTok</a><div className="nav-line"></div></div>
-                    <div className="nav-link-wrapper"><a href="#" className="footer-link">YouTube</a><div className="nav-line"></div></div>
-                    <div className="nav-link-wrapper"><a href="#" className="footer-link">Instagram</a><div className="nav-line"></div></div>
-                    <div className="nav-link-wrapper"><a href="#" className="footer-link">X</a><div className="nav-line"></div></div>
-                  </div>
-                  <div className="footer-block">
                     <div className="title-small">Legal</div>
                     <div className="nav-link-wrapper"><Link to="/privacy" className="footer-link">Privacy</Link><div className="nav-line"></div></div>
                     <div className="nav-link-wrapper"><a href={`${APP_HOME}/terms`} className="footer-link">Terms</a><div className="nav-line"></div></div>
-                    <div className="nav-link-wrapper"><a href="mailto:contactusmaniqbal@gmail.com" className="footer-link">Contact</a><div className="nav-line"></div></div>
+                    <div className="nav-link-wrapper"><a href={`mailto:${CONTACT_EMAIL}`} className="footer-link">Contact</a><div className="nav-line"></div></div>
                   </div>
                 </div>
                 <div className="social-media-holder">
-                  <a href="#" className="social-media-container" aria-label="ClipHeist on Instagram"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r=".6"/></svg></a>
-                  <a href="#" className="social-media-container" aria-label="ClipHeist on X"><svg viewBox="0 0 24 24"><path d="M4 4l16 16M20 4L4 20"/></svg></a>
-                  <a href="#" className="social-media-container" aria-label="Email ClipHeist"><svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 6.5l8.5 6.5 8.5-6.5"/></svg></a>
+                  <a href={`mailto:${CONTACT_EMAIL}`} className="social-media-container" aria-label="Email ClipHeist"><svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 6.5l8.5 6.5 8.5-6.5"/></svg></a>
                 </div>
               </div>
             </div>
             <div className="footer-wordmark" aria-hidden="true">ClipHeist</div>
             <div className="footer-divider">
-              <div>© 2026 ClipHeist · clipheist.site</div>
+              <div>© 2026 ClipHeist</div>
               <div>Not affiliated with Rockstar Games or Take-Two Interactive. Grand Theft Auto and GTA are trademarks of their respective owners.</div>
             </div>
           </div>

@@ -1,8 +1,8 @@
 """ClipHeist clip maker on Modal: each clip downloads its own stretch of the video and renders on its own machine,
 all clips at once, so a whole video takes about as long as one clip.
 
-Deploy (from backend/):
-    ~/.venvs/modal/bin/modal deploy deploy/modal_render.py
+Deploy (from backend/; deploy/ship.sh does this after every ship):
+    MODAL_PROFILE=newacct <modal CLI> deploy deploy/modal_render.py
 Then in backend/.env:
     PEAKCUT_RENDER_URL=<the https://...modal.run address printed by deploy>
 (The token is the same clipheist-asr secret.) If Modal fails, the main server makes the clip itself.

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { renderGoogleButton } from '../lib/google.js';
 import { goToApp, useAuth } from './AuthContext.jsx';
+import { useDealOn } from './Countdown.jsx';
 import useSpots from './useSpots.js';
 
 // Sign in with Google (popup, no redirect). Signing in creates the profile with 3 free clips.
 // toApp ("Start clipping"): then straight to the clipping app. Otherwise (buying a plan): on to the pricing step.
 export default function JoinModal({ onClose, toApp = false }) {
   const auth = useAuth();
+  const dealOn = useDealOn();
   const navigate = useNavigate();
   const spots = useSpots();
   const [error, setError] = useState('');
@@ -41,10 +43,10 @@ export default function JoinModal({ onClose, toApp = false }) {
       <div className="jm" role="dialog" aria-modal="true" aria-labelledby="jm-title">
         <button type="button" className="jm-close" aria-label="Close" onClick={onClose}>×</button>
         <div className="jm-steps"><span className="on">1 · Sign in</span><span>{toApp ? '2 · Paste a stream link' : '2 · Pick your plan'}</span></div>
-        <h2 id="jm-title">{toApp ? 'Sign in to start clipping.' : 'Get in before GTA 6 drops.'}</h2>
+        <h2 id="jm-title">{toApp ? 'Sign in to start clipping.' : 'Pick a plan and start clipping.'}</h2>
         <p className="jm-lead">{toApp
           ? 'Your first 3 clips are free, no card needed. One sign-in and you go straight to your clips.'
-          : 'Sign in with Google, then pay once at the 40% launch price. No subscription.'}</p>
+          : `Sign in with Google, then pay once${dealOn ? ' at the 40% launch price' : ''}. No subscription.`}</p>
 
         <div className="jm-spots" aria-live="polite">
           <div className="jm-spots-text">

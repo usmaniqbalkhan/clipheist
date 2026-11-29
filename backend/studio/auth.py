@@ -27,6 +27,10 @@ class AuthError(ValueError):
     pass
 
 
+class SignInUnavailable(AuthError):
+    """The sign-in service could not be reached: nobody's fault, try again in a moment."""
+
+
 # ---------------------------------------------------------------- passwords
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
@@ -148,12 +152,13 @@ def verify_link(token: str) -> str:
     return uid
 
 
-def forgot(email: str):
-    """Email a reset link if the account exists. Says nothing either way, so this can't be used to find accounts."""
+def forgot(email: str, admins_only: bool = False):
+    """Email a reset link if the account exists. Says nothing either way, so this can't be used to find accounts.
+    admins_only: sign-in happens on the website, so only an admin's account has a password here to reset."""
     from . import mailer
     with db.engine.connect() as c:
         u = c.execute(sa.select(db.users).where(db.users.c.email == email.strip().lower())).first()
-    if not u or u.disabled:
+    if not u or u.disabled or (admins_only and not u.is_admin):
         return
     link = f"{config.PUBLIC_URL}/reset?t={_make_link(u.id, 'reset', 3600)}"
     mailer.send(u.email, "Reset your ClipHeist password", "Reset your password",
@@ -161,9 +166,11 @@ def forgot(email: str):
                 "Choose a new password", link, "The link works for one hour. If you didn't ask for this, ignore this email and your password stays the same.")
 
 
-def reset_password(token: str, new: str):
+def reset_password(token: str, new: str, admins_only: bool = False):
     _check_password_rules(new)
     uid = _use_link(token, "reset")
+    if admins_only and not getattr(get_user(uid), "is_admin", False):
+        raise AuthError("That link isn't valid. Sign in on the website instead.")
     with db.engine.begin() as c:
         c.execute(db.users.update().where(db.users.c.id == uid).values(password_hash=hash_password(new)))
         c.execute(db.sessions.delete().where(db.sessions.c.user_id == uid))   # sign out everywhere
@@ -404,26 +411,41 @@ def google_finish(code: str, state: str):
 
 
 def supabase_finish(access_token: str):
-    """One sign-in for ClipHeist: the website (clipheist.site) signs people in with Google through Supabase and
+    """One sign-in for ClipHeist: the website (CLIPHEIST_SITE) signs people in with Google through Supabase and
     hands its access token to the app, which checks it with Supabase and opens a session for the same email.
     Returns (user, is_first_user)."""
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SECRET_KEY", "")
-    if not url or not key or not access_token:
-        raise AuthError("Sign-in through clipheist.site is not set up.")
-    r = httpx.get(url + "/auth/v1/user", timeout=15, headers={"apikey": key, "Authorization": f"Bearer {access_token}"})
+    if not url or not key:
+        raise AuthError("Sign-in through the website is not set up on this server.")
+    if not (access_token or "").strip():
+        raise AuthError("No sign-in was handed over. Sign in again.")
+    busy = "Couldn't reach sign-in right now. Try again in a moment."
+    try:
+        r = httpx.get(url + "/auth/v1/user", timeout=15, headers={"apikey": key, "Authorization": f"Bearer {access_token}"})
+    except httpx.HTTPError as e:        # Supabase down, slow or not found: not the person's fault
+        raise SignInUnavailable(busy) from e
+    if r.status_code >= 500 or r.status_code == 429:    # Supabase down or rate limited: try again soon
+        raise SignInUnavailable(busy)
     if r.status_code != 200:
         raise AuthError("That sign-in has expired. Sign in again.")
-    info = r.json()
+    try:
+        info = r.json()
+    except ValueError as e:
+        raise SignInUnavailable(busy) from e
     email = str(info.get("email") or "").lower()
     if not email or not (info.get("email_confirmed_at") or info.get("confirmed_at")):
         raise AuthError("Your email address is not confirmed yet.")
     meta = info.get("user_metadata") or {}
+    # The website signs in with Google only. A Supabase user made some other way (an email and password, say) has
+    # not proven it owns the address, so it never opens that person's account or spends their clips.
     google = next((i for i in info.get("identities") or [] if i.get("provider") == "google"), None)
     sub = str((google or {}).get("identity_data", {}).get("sub") or (google or {}).get("id") or "") or None
+    if not sub:
+        raise AuthError("Sign in with Google on the website.")
     name, pic = meta.get("full_name") or meta.get("name") or "", meta.get("avatar_url") or meta.get("picture") or ""
     with db.engine.begin() as c:
-        cond = db.users.c.email == email if not sub else sa.or_(db.users.c.google_sub == sub, db.users.c.email == email)
+        cond = sa.or_(db.users.c.google_sub == sub, db.users.c.email == email)
         u = c.execute(sa.select(db.users).where(cond)).first()
         if u and not u.google_sub and sub:
             # same rule as a Google sign-in: a password set without proving the email is dropped

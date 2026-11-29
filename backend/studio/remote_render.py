@@ -24,8 +24,8 @@ def enabled() -> bool:
 
 # What a clip carries to the clip maker: its cut, its text and its look. Things that live in files on this machine
 # (a campaign's logo, the streamer's cam found in the whole video) are not sent: those clips are made here.
-CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "script",
-               "cap_lang", "title", "description")
+CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "watermark_text",
+               "script", "cap_lang", "title", "description")
 
 
 def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = None) -> dict:
@@ -53,6 +53,10 @@ def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = N
         raise RuntimeError(f"Modal clip maker said {r.status_code}: {r.text[-300:]}")
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
         meta = json.loads(z.read("meta.json"))
+        if local.get("watermark") and "mark" not in meta:
+            # a clip maker deployed before the mark's words were sent with each clip draws its own old words
+            # (the previous owner's domain): this clip is made here instead, until deploy/modal_render.py is redeployed
+            raise RuntimeError("the Modal clip maker is out of date (it draws an old watermark)")
         for n in z.namelist():
             if n != "meta.json":
                 (d / n).write_bytes(z.read(n))

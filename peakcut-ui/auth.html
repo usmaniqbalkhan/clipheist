@@ -92,7 +92,7 @@ input::placeholder{color:var(--faint)}
     <ul>
       <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Records live streams and clips them as they happen</span></li>
       <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Vertical shorts with word-by-word captions and a hook</span></li>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Free and open source: runs on your own AI key</span></li>
+      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>3 free clips to start, then pay once: no subscription</span></li>
     </ul>
   </div>
   <small>© <span id="year"></span> ClipHeist · <a href="/privacy" style="color:inherit">Privacy</a> · <a href="/terms" style="color:inherit">Terms</a></small>
@@ -153,6 +153,11 @@ if (qs.get("confirm")) fail("Confirm your email first. Sign in and we'll send yo
 if (qs.get("verified")) { const n = document.createElement("div"); n.className = "note"; n.textContent = "Email confirmed. Sign in to start clipping."; $("f").prepend(n); }
 const checkEmail = mail => { $("ckmail").textContent = mail || "your email"; $("formside").hidden = true; $("check").classList.add("on"); $("h").hidden = $("p").hidden = true; };
 fetch("/api/public").then(r => r.json()).then(p => {
+  if (p.site_login) {    // accounts are made on the website: this page is only the admins' password sign-in
+    if (up) { location.replace("/login?direct=1"); return; }
+    $("swap").hidden = true;
+    $("p").textContent = "For admins. Everyone else signs in with Google on the website.";
+  }
   if (p.google) { $("google").hidden = false; $("or").hidden = false; }
 }).catch(() => {});
 $("f").addEventListener("submit", async e => {

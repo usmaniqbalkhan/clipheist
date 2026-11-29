@@ -857,6 +857,7 @@ def render_one(job, clip, words, audio=None):
         need, got_h = int((job.get("options") or {}).get("quality") or 1080), int(job.get("height") or 0)
         clip["soft"] = bool(got_h and need > 1080 and got_h < need / 2)     # e.g. a 720p video with a zoomed-in cam
         local["watermark"] = bool(job.get("watermark"))       # ClipHeist free plan
+        local["watermark_text"] = config.WATERMARK if local["watermark"] else ""
         out = None
         if remote:
             try:      # Modal downloads this stretch and renders it; on any trouble the clip is made here instead
@@ -866,7 +867,7 @@ def render_one(job, clip, words, audio=None):
                 clip.update(src=m["src"], src_offset=m["offset"], src_end=m["src_end"], start=m["start"], end=m["end"])
                 job.setdefault("width", m["width"])
                 job.setdefault("height", m["height"])
-                out = {"file": f"{clip['id']}.mp4", "cover": f"{clip['id']}.jpg", "layout": m["layout"]}
+                out = {"file": f"{clip['id']}.mp4", "cover": f"{clip['id']}.jpg", "layout": m["layout"], "mark": m.get("mark", "")}
             except Exception as e:  # noqa: BLE001
                 print(f"remote render failed for {clip['id']}, making it here: {safe.friendly(e, 300)}", flush=True)
                 _fetch_piece(job, clip, audio if audio is not None else [])
@@ -1745,6 +1746,8 @@ def find_ready(url: str, options: dict, watermark=False):
         if any(o.get(k) != want.get(k) for k in SAME_LOOK) or bool(j.get("watermark")) != bool(watermark):
             continue
         done = [c for c in j.get("clips", []) if c.get("status") == "done" and c.get("src") and Path(c["src"]).is_file()]
+        if watermark:   # free-plan clips only when they carry today's mark (older ones may show an old domain)
+            done = [c for c in done if c.get("mark") == render.mark_text()]
         if not done or (len(done) < int(want["max_clips"]) and int(o.get("max_clips", 0)) < int(want["max_clips"])):
             continue
         if not best or len(done) > len(best[1]):

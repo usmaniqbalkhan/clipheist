@@ -56,7 +56,8 @@ def cut(p: dict) -> bytes:
         extras = {k: v for k, v in (p.get("extras") or {}).items() if k == "note" and v}
         out = render.render_clip(piece, work / "out", name, local, near, meta["width"], meta["height"], extras=extras or None)
         info = {"offset": round(off, 2), "src_end": round(off + meta["duration"], 2), "start": start, "end": end,
-                "width": meta["width"], "height": meta["height"], "layout": out["layout"]}
+                "width": meta["width"], "height": meta["height"], "layout": out["layout"],
+                "mark": out.get("mark", "")}     # the free plan's words it drew: tells the server this worker is current
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
             for ext in ("mp4", "jpg", "ass"):

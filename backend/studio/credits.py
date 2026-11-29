@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import auth, ctx
+from . import auth, config, ctx
 
 URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 KEY = os.environ.get("SUPABASE_SECRET_KEY", "")
@@ -36,6 +36,19 @@ def _user(uid=None):
     return auth.get_user(uid or ctx.uid())
 
 
+# The website by its address (CLIPHEIST_SITE), or in plain words when that is not set.
+def _site(path=""):
+    return config.SITE_HOST + path if config.SITE_HOST else "the ClipHeist website"
+
+
+def msg_signup() -> str:
+    return f"Sign in once at {_site()} with this Google account to get your free clips."
+
+
+def msg_out(prefix="") -> str:
+    return f"{prefix}You're out of clips. Get more at {_site('/pricing')}."
+
+
 def profile(uid=None, fresh=False) -> dict:
     """{plan, clips_total, clips_used, left, watermark, unlimited}"""
     if not enabled():
@@ -43,12 +56,17 @@ def profile(uid=None, fresh=False) -> dict:
     u = _user(uid)
     if not u or u.is_admin:
         return {"plan": "admin" if u and u.is_admin else "local", "left": 9999, "watermark": False, "unlimited": True}
+    if not u.google_sub and u.password_hash:
+        # A password account never proved it owns its email (the website signs in with Google only), so it gets
+        # nobody's clips: a profile is only ever matched for an address Google or the website confirmed.
+        return dict(FREE, missing=True, left=0, watermark=True, unlimited=False)
     hit = _cache.get(u.email)
     if fresh or not hit or time.time() - hit[0] > 20:
         rows = _req("GET", "profiles?select=plan,clips_total,clips_used&email=eq." + urllib.parse.quote(u.email.lower()))
         hit = _cache[u.email] = (time.time(), rows[0] if rows else dict(FREE, missing=True))
     p = dict(hit[1])
-    p["left"] = max(0, int(p.get("clips_total") or 0) - int(p.get("clips_used") or 0))
+    # no profile yet: nothing to spend (new videos are refused until they sign in on the website once)
+    p["left"] = 0 if p.get("missing") else max(0, int(p.get("clips_total") or 0) - int(p.get("clips_used") or 0))
     p["watermark"] = p.get("plan", "free") == "free"
     p["unlimited"] = False
     return p
@@ -67,7 +85,7 @@ def on_clip(job, clip):
             from . import live
             s = live.SESSIONS.get(job["id"])
             if s and not s.ended and not s.user_stopped:
-                s.stop("Stopped: you're out of clips. Get more at clipheist.site/pricing.")
+                s.stop(msg_out("Stopped: "))
     except Exception:  # noqa: BLE001 - never lose a clip over a billing hiccup
         import traceback
         traceback.print_exc()

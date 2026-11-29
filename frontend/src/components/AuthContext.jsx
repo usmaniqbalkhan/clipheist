@@ -7,8 +7,11 @@ import JoinModal from './JoinModal.jsx';
 const AuthCtx = createContext(null);
 const AFTER_LOGIN = 'ch-after-login';
 const TO_APP = 'ch-to-app';
-// Where the clipping app lives. VITE_APP_URL points a local run at a local backend (http://127.0.0.1:8765).
-export const APP_HOME = (import.meta.env.VITE_APP_URL || 'https://app.clipheist.site').replace(/\/+$/, '');
+// Where the clipping app lives: VITE_APP_URL, set in Vercel (a local run points it at http://127.0.0.1:8765).
+// There is no built-in address: the old one belongs to someone else now.
+export const APP_HOME = (import.meta.env.VITE_APP_URL || '').replace(/\/+$/, '');
+// The app's address as people read it, e.g. app.example.com
+export const APP_HOST = APP_HOME.replace(/^https?:\/\//, '') || 'the clipping app';
 
 // Into the clipping app, signed in: the app checks this Supabase session and opens its own, so nobody signs in twice.
 // The token travels in the #fragment, which browsers never send to any server or log.

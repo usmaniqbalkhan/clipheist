@@ -634,6 +634,11 @@ _qsv_ok = None
 RENDER_SECONDS = 600      # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
+def mark_text(sent=None) -> str:
+    """The free plan's words on a clip: the ones sent with it, else this server's (CLIPHEIST_WATERMARK)."""
+    return str(sent or config.WATERMARK)[:60]
+
+
 def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, src_w: int, src_h: int, extras: dict = None) -> dict:
     """Writes <name>.mp4, <name>.jpg and <name>.ass into out_dir. Returns file names.
     extras: what the creator's campaign puts on every clip: {"logo": {"path", "pos", "size"}, "note": "a fixed line",
@@ -675,15 +680,17 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     try:
         # The title and description are also written into the file itself, for any place that reads them from it.
         meta = {"title": clip.get("title") or "", "description": clip.get("description") or "", "comment": clip.get("description") or ""}
+        # the free plan's mark: its words come with the clip (so the Modal clip maker uses this server's setting)
+        mark = mark_text(clip.get("watermark_text")) if clip.get("watermark") else ""
         got = _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, look, cam, crop, face, info, extras, meta,
-                         watermark=bool(clip.get("watermark")))
-        return dict(got, layout=layout)
+                         watermark=mark)
+        return dict(got, layout=layout, mark=mark)      # the words drawn on it ("" for none), kept with the clip
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, look, cam, crop, face,
-               info, extras, meta, watermark=False) -> dict:
+               info, extras, meta, watermark="") -> dict:
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
@@ -714,7 +721,9 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
                    f"[{last}][e{i}]overlay={e['x']}:{e['y']}:shortest=1[ve{i}]")
             last, n = f"ve{i}", n + 1
     if watermark:   # ClipHeist free plan: a small mark, bottom centre, drawn over everything else
-        fc += (f";[{last}]drawtext=fontfile=f/ArchivoBlack-Regular.ttf:text='clipheist.site':fontsize=34:"
+        # read from a file, word for word: no quote, colon or percent sign in it can break the filter
+        (work / "wm.txt").write_text(str(watermark).replace("\n", " "), encoding="utf-8")
+        fc += (f";[{last}]drawtext=fontfile=f/ArchivoBlack-Regular.ttf:textfile=wm.txt:expansion=none:fontsize=34:"
                "fontcolor=white@0.75:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y=h-text_h-140[vwm]")
         last = "vwm"
     base = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src), *more,
