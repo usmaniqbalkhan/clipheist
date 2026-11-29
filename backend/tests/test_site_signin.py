@@ -224,7 +224,7 @@ def modal_answer(meta):
 rjob = {"dir": tempfile.mkdtemp(prefix="pc-rr-"), "duration": 100, "options": {"quality": 720}, "source": {"url": "https://example.test/v"}}
 rclip = {"id": "c9", "start": 20, "end": 40}
 old_meta = {"offset": 12, "src_end": 48, "start": 20, "end": 40, "width": 1280, "height": 720, "layout": "zoom"}
-with patch.object(remote_render.httpx, "post", modal_answer(old_meta)):
+with patch.object(remote_render.httpx.Client, "post", modal_answer(old_meta)):
     try:
         remote_render.cut(rjob, rclip, [], None, {"watermark": True, "watermark_text": "ClipHeist"})
         stale = "no error"
@@ -233,7 +233,7 @@ with patch.object(remote_render.httpx, "post", modal_answer(old_meta)):
     check("an out-of-date Modal clip maker is not used for a free clip (it would draw the old mark)", "out of date" in stale, True)
     check("...and nothing it sent is kept", (Path(rjob["dir"]) / "clips" / "c9.mp4").exists(), False)
     check("...a paid clip (no mark) still uses it", remote_render.cut(rjob, rclip, [], None, {"watermark": False}).get("layout"), "zoom")
-with patch.object(remote_render.httpx, "post", modal_answer(dict(old_meta, mark="ClipHeist"))):
+with patch.object(remote_render.httpx.Client, "post", modal_answer(dict(old_meta, mark="ClipHeist"))):
     check("a current Modal clip maker says which mark it drew",
           remote_render.cut(rjob, rclip, [], None, {"watermark": True, "watermark_text": "ClipHeist"}).get("mark"), "ClipHeist")
 
@@ -244,21 +244,29 @@ jd = Path(tempfile.mkdtemp(prefix="pc-reuse-"))
 
 
 def done_job(jid, watermark, mark=None):
-    c = {"id": "c1", "status": "done", "src": str(jd / "c1.mp4"), "score": 5, "start": 0, "end": 20}
+    with ctx.as_user("reuse-tester"):
+        opts = jobs.resolve_options({}, None)[0]       # the settings a new video from this link would get
+    c = {"id": "c1", "status": "done", "src": str(jd / "c1.mp4"), "score": 5, "start": 0, "end": 20,
+         "version": 1, "ai_text": {}, "look": opts.get("look")}      # as the AI first made it: the only kind reused
     if mark is not None:
         c["mark"] = mark
     with jobs._lock:
         jobs._jobs[jid] = {"id": jid, "status": "done", "kind": "video", "source": {"type": "url", "url": LINK}, "dir": str(jd),
-                           "options": {**jobs.DEFAULTS, **jobs.clean_options({})}, "watermark": watermark, "clips": [c]}
+                           "options": opts, "watermark": watermark, "clips": [c]}
+
+
+def find_ready(*a, **k):                     # the server looks for reuse inside a person's request
+    with ctx.as_user("reuse-tester"):
+        return jobs.find_ready(*a, **k)
 
 
 done_job("old-free", True)                       # made before this fix: no record of its mark (it says the old domain)
 done_job("old-free-2", True, "clipheist.site")
-check("a free clip with an old mark is not reused for a free user", jobs.find_ready(LINK, {}, watermark=True), None)
+check("a free clip with an old mark is not reused for a free user", find_ready(LINK, {}, watermark=True), None)
 done_job("old-paid", False)
-check("...while a paid clip is still reused for a paying user", (jobs.find_ready(LINK, {}, watermark=False) or [{}])[0].get("id"), "old-paid")
+check("...while a paid clip is still reused for a paying user", (find_ready(LINK, {}, watermark=False) or [{}])[0].get("id"), "old-paid")
 done_job("new-free", True, "ClipHeist")
-found = jobs.find_ready(LINK, {}, watermark=True)
+found = find_ready(LINK, {}, watermark=True)
 check("a free clip with today's mark is reused", (found or [{}])[0].get("id"), "new-free")
 check("...and the copy keeps the record of its mark", [c.get("mark") for c in found[1]], ["ClipHeist"])
 for jid in ("old-free", "old-free-2", "old-paid", "new-free"):

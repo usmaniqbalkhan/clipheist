@@ -104,7 +104,7 @@ class SectionYDL:
     def __exit__(self, *a): return False
     def download(self, urls):
         asked.append(urls)
-        (out / "piece.mp4").write_bytes(b"x")
+        (out / "piece.mp4").write_bytes(bytes(media.EMPTY_PIECE + 1))   # a real stretch, not an empty one
 
 
 asked, out = [], Path(tempfile.mkdtemp())
