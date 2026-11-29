@@ -12,11 +12,15 @@ from pathlib import Path
 import modal
 
 HERE = Path(__file__).resolve().parent.parent
+# The same ffmpeg as backend/Dockerfile: 9.1, a static build pinned by its fingerprint. Debian's own cuts a stretch
+# of a Twitch video (fragmented MP4) into an empty file.
+FFMPEG = "mwader/static-ffmpeg@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("ffmpeg", "ca-certificates", "curl", "unzip",
+    .apt_install("ca-certificates", "curl", "unzip", "fontconfig",
                  "fonts-noto-core", "fonts-noto-cjk", "fonts-noto-color-emoji")   # the same fonts as backend/Dockerfile
+    .dockerfile_commands([f"COPY --from={FFMPEG} /ffmpeg /ffprobe /usr/local/bin/", "RUN ffmpeg -hide_banner -version | head -1"])
     .run_commands("curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh -s -- -y")
     .pip_install("numpy==2.4.6", "fastapi==0.165.0", "uvicorn==0.54.0", "soundfile==0.14.0", "httpx==0.28.1",
                  "yt-dlp[default]==2026.11.23", "pillow==13.0.0")
@@ -28,7 +32,7 @@ app = modal.App("clipheist-render", image=image)
 
 
 @app.function(cpu=8.0, memory=4096, secrets=[modal.Secret.from_name("clipheist-asr")], scaledown_window=90,
-              timeout=900, max_containers=40)
+              timeout=300, max_containers=40)    # the main server stops waiting after 180 s (PEAKCUT_RENDER_WAIT)
 @modal.concurrent(max_inputs=1)
 @modal.asgi_app()
 def web():

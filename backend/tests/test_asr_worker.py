@@ -47,5 +47,35 @@ check("...and the machine starts fresh", len(restarts), 1)
 
 check("health shows how full the card is", "card_memory" in c.get("/healthz").json())
 
+# ClipHeist: a card the speech library cannot use (its CUDA part did not load) is not reported as in use
+real_provider, real_ok = transcribe.PROVIDER, asr_worker.CUDA_OK
+transcribe.PROVIDER, asr_worker.CUDA_OK = "cuda", False
+check("CUDA asked for but not loaded: health says it runs on the processor", c.get("/healthz").json()["provider"], "cpu (CUDA did not load)")
+transcribe.PROVIDER, asr_worker.CUDA_OK = "cuda", True
+check("...and 'cuda' only when it really loaded", c.get("/healthz").json()["provider"], "cuda")
+transcribe.PROVIDER, asr_worker.CUDA_OK = real_provider, real_ok
+# the check: loading the models must take room on the card (the English one takes over a gigabyte)
+loaded, real_rec, real_mem = [], transcribe._recognizer, asr_worker._card_memory
+transcribe._recognizer = lambda lang="en": loaded.append(lang)
+transcribe.PROVIDER = "cuda"
+mem = iter([(420.0, 23028.0), (2900.0, 23028.0)])
+asr_worker._card_memory = lambda: next(mem)
+check("models that went onto the card: CUDA is in use", (asr_worker.load_models(), loaded), (True, asr_worker.LANGS))
+mem = iter([(420.0, 23028.0), (424.0, 23028.0)])
+check("models that stayed off the card (CUDA did not load): not in use", asr_worker.load_models(), False)
+asr_worker._card_memory = lambda: None
+check("no card to read at all: not in use", asr_worker.load_models(), False)
+transcribe.PROVIDER, asr_worker.CUDA_OK, transcribe._recognizer, asr_worker._card_memory = real_provider, real_ok, real_rec, real_mem
+
+# ClipHeist: the Modal speech machine has a model for every language the app offers (others are done on the server)
+from pathlib import Path                             # noqa: E402
+from studio import fetch_model                       # noqa: E402
+deploy = Path(__file__).resolve().parent.parent / "deploy" / "modal_asr.py"
+langs = next(line.split("=", 1)[1].strip().strip('"') for line in deploy.read_text().splitlines() if line.startswith("LANGS ="))
+check("the Modal speech machine has every language the app offers", sorted(langs.split(",")), sorted(fetch_model.MODELS))
+check("...and it is told so (PEAKCUT_ASR_LANGS)", '"PEAKCUT_ASR_LANGS": LANGS' in deploy.read_text(), True)
+r = c.post("/decode", content=body, headers={**H, "x-lang": "fr"})
+check("a language it has no model for is answered 409, so the server does it", r.status_code, 409)
+
 print("ALL PASSED" if not fails else f"{len(fails)} FAILED: {fails}")
 sys.exit(1 if fails else 0)

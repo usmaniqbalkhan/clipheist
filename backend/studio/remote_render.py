@@ -2,11 +2,13 @@
 
     PEAKCUT_RENDER_URL     the https://...modal.run address of deploy/modal_render.py
     PEAKCUT_RENDER_TOKEN   shared secret (defaults to PEAKCUT_ASR_TOKEN)
+    PEAKCUT_RENDER_WAIT    the longest one clip waits for Modal, in seconds (180), before it is made here instead
 Without them, or when Modal fails, clips are made on this server as before."""
 import base64
 import io
 import json
 import os
+import time
 import zipfile
 from pathlib import Path
 
@@ -16,6 +18,9 @@ import numpy as np
 URL = os.environ.get("PEAKCUT_RENDER_URL", "").rstrip("/")
 TOKEN = os.environ.get("PEAKCUT_RENDER_TOKEN") or os.environ.get("PEAKCUT_ASR_TOKEN", "")
 PAD = 8
+# A clip normally comes back from Modal in well under a minute. One that takes much longer is stuck (a site that
+# sends its video slowly, say) and is better made here than waited for; deploy/modal_render.py stops it soon after.
+WAIT = float(os.environ.get("PEAKCUT_RENDER_WAIT") or 180)
 
 
 def enabled() -> bool:
@@ -34,10 +39,32 @@ def use_for(url: str) -> bool:
     return enabled() and (YOUTUBE_TOO or not media.is_youtube(url or ""))
 
 
-# What a clip carries to the clip maker: its cut, its text and its look. Things that live in files on this machine
-# (a campaign's logo, the streamer's cam found in the whole video) are not sent: those clips are made here.
+# What a clip carries to the clip maker: its cut, its text, its look and where the webcam is (in pixels of the video
+# here, sent with that video's size). Things that live in files on this machine (a campaign's logo) are not sent:
+# those clips are made here.
 CLIP_FIELDS = ("hook", "style", "layout", "look", "template", "captions", "highlight_words", "watermark", "watermark_text",
-               "script", "cap_lang", "title", "description")
+               "script", "cap_lang", "title", "description", "facecam")
+
+
+def _ask(body: dict, deadline: float) -> httpx.Response:
+    """POST the clip to Modal and wait for the answer, but never past `deadline` (time.monotonic()). Modal answers a
+    request that runs long with "see other" (303) and an address to ask again: that counts against the same wait."""
+    def timeout():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise httpx.TimeoutException("out of time")
+        return httpx.Timeout(left, connect=min(20.0, left))
+    try:
+        with httpx.Client(headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+            r = c.post(URL + "/cut", json=body, timeout=timeout())
+            for _ in range(50):
+                if not (r.is_redirect and r.headers.get("location")):
+                    break
+                there = r.url.join(r.headers["location"])
+                r = c.get(there, timeout=timeout()) if r.status_code == 303 else c.post(there, json=body, timeout=timeout())
+            return r
+    except httpx.TimeoutException:
+        raise RuntimeError(f"Modal clip maker took longer than {WAIT:g} s") from None
 
 
 def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = None) -> dict:
@@ -59,8 +86,9 @@ def cut(job: dict, clip: dict, words: list, audio, local: dict, extras: dict = N
             "name": clip["id"], "hay": base64.b64encode(hay).decode(), "hay_at": hay_at,
             "clip": sent, "extras": {"note": (extras or {}).get("note", "")},
             "words": words}
-    r = httpx.post(URL + "/cut", json=body, headers={"Authorization": f"Bearer {TOKEN}"},
-                   timeout=httpx.Timeout(600, connect=20), follow_redirects=True)
+    if sent.get("facecam"):
+        body["size"] = job.get("facecam_size") or [job.get("width"), job.get("height")]
+    r = _ask(body, time.monotonic() + WAIT)
     if r.status_code != 200:
         raise RuntimeError(f"Modal clip maker said {r.status_code}: {r.text[-900:]}")
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
