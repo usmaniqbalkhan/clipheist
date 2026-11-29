@@ -159,6 +159,19 @@ check("its work starting later does nothing either", c1["status"], "error")
 c3 = {"id": "clip03", "status": "error", "error": jobs.LATE, "stopped": True, "start": 1.0, "end": 9.0}
 jobs._fetch_piece(vj, c3, np.zeros(0, dtype=np.int16))
 check("a stretch download for a stopped clip does not bring it back", (c3["status"], fetched), ("error", []))
+
+
+def stopped_during_try(job_, clip_, audio):
+    fetched.append(clip_["id"])
+    clip_.update(status="error", error=jobs.LATE, stopped=True)       # the video gave up meanwhile
+    clip_.update(status="error", error="Could not fetch this part of the video: timed out")
+
+
+jobs._fetch_piece_once = stopped_during_try
+c4 = {"id": "clip04", "status": "queued", "start": 1.0, "end": 9.0}
+jobs._fetch_piece(vj, c4, np.zeros(0, dtype=np.int16))
+check("a clip given up on during a stretch download is not tried again, and keeps the re-make message",
+      (fetched, c4["status"], c4["error"]), (["clip04"], "error", jobs.LATE))
 jobs._fetch_piece_once, jobs.remote_render.cut = real_fetch_once, real_cut
 
 # ---------------------------------------------------------------- with Modal on: the gameplay webcam and the ad-break skip
@@ -188,7 +201,7 @@ def fake_piece(job_, clip_, audio):
     clip_.update(src=str(p), src_offset=clip_["start"] - 8, src_end=clip_["end"] + 8)
 
 
-jobs._fetch_piece = fake_piece
+jobs._fetch_piece = jobs._fetch_piece_once = fake_piece
 jobs.render_one = lambda job_, clip_, words, audio=None: (made.append((clip_["id"], bool(clip_.get("remote")), clip_.get("facecam"),
                                                                        bool(clip_.get("src")))), clip_.update(status="done"))
 jobs.remote_render.enabled = lambda: True
@@ -211,6 +224,45 @@ check("...and every clip gets the webcam box", [m_[2] for m_ in made], [[1500, 4
 check("...the others still go to Modal, with it", sum(1 for m_ in made if m_[1]), 2)
 check("...and the video knows the size the box was found at", j.get("facecam_size"), [1920, 1080])
 check("the video is done with all its clips", (j["status"], [c["status"] for c in j["clips"]]), ("done", ["done"] * 3))
+
+# the server cannot fetch the stretch (YouTube refusing it, say): it is tried once for the webcam, not per clip
+made.clear(); looked.clear()
+tries = []
+
+
+def refused_piece(job_, clip_, audio):
+    tries.append((clip_["id"], time.time()))
+    time.sleep(1)
+    clip_.update(status="error", error="Could not fetch this part of the video: refused")
+
+
+jobs._fetch_piece = jobs._fetch_piece_once = refused_piece
+t0 = time.time()
+j = run({"layout": "gameplay", "max_clips": 3})
+check("a stretch the server can't fetch is tried once for the webcam, not once per clip (each waiting its turn)",
+      (len(tries), looked), (1, []))
+check("...every clip still goes to Modal, without a box", sorted((m_[1], m_[2]) for m_ in made), [(True, None)] * 3)
+check("...the others did not wait for more tries", time.time() - t0 < 6)
+check("...and the video is done with all its clips", (j["status"], [c["status"] for c in j["clips"]]), ("done", ["done"] * 3))
+
+# the video gives up on the first clip while its stretch is fetched for the webcam (a slow Twitch stretch)
+made.clear(); looked.clear()
+
+
+def given_up_meanwhile(job_, clip_, audio):
+    clip_.update(status="error", error=jobs.LATE, stopped=True)     # what _wait_for_clips does
+    clip_.update(status="error", error="Could not fetch this part of the video: timed out")
+
+
+jobs._fetch_piece = jobs._fetch_piece_once = given_up_meanwhile
+j = run({"layout": "gameplay", "max_clips": 3})
+gone = [c for c in j["clips"] if c.get("stopped")]
+check("a clip given up on during the webcam fetch stays failed, with what to do (not 'rendering' in a Done video)",
+      (j["status"], [(c["status"], c["error"]) for c in gone]), ("done", [("error", jobs.LATE)]))
+check("...it is not made after all", gone[0]["id"] not in [m_[0] for m_ in made])
+check("...and the other clips still go to Modal", sorted(m_[1] for m_ in made), [True, True])
+check("...no clip is left 'rendering'", [c["status"] for c in j["clips"] if c["status"] not in ("done", "error")], [])
+jobs._fetch_piece = jobs._fetch_piece_once = fake_piece
 
 made.clear(); looked.clear()
 config.SKIP_STATIC = True
