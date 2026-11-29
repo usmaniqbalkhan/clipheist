@@ -159,13 +159,16 @@ def job_dir(jid) -> Path:
 
 
 HIDDEN = ("dir", "user", "source_path", "recover", "live_state")
+ADMIN_ONLY = ("yt_detail",)       # what YouTube really said when it refused a video: shown to admins only
 
 
 def public(job) -> dict:
     """What the browser may see: no server paths, no owner id."""
-    out = {k: v for k, v in job.items() if k not in HIDDEN}
+    hide = HIDDEN if ctx.is_admin() else HIDDEN + ADMIN_ONLY
+    out = {k: v for k, v in job.items() if k not in hide}
     out["source"] = {k: v for k, v in job["source"].items() if k != "path"}
-    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for")}
+    no = ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for") + (() if ctx.is_admin() else ADMIN_ONLY)
+    out["clips"] = [{k: v for k, v in c.items() if k not in no}
                     for c in job["clips"] if c.get("status") != "dropped"]
     ai = job.get("ai") or {}
     out["ai"] = {"tokens": ai.get("tokens", 0), "note": ai.get("note", ""), "used": bool(ai.get("model"))}   # never the model, never raw errors
@@ -1149,12 +1152,12 @@ def _fetch_piece(job, clip, full_audio):
             if job.get("cancel_asked"):
                 break
         clip.update(status="rendering" if clip.get("status") == "error" else clip.get("status"), error=None)
+        clip.pop("yt_detail", None)
         _fetch_piece_once(job, clip, full_audio)
         if clip.get("status") != "error":
             return
         if i < len(PIECE_TRIES) - 1:
-            media._yt_refused_until = 0.0          # the next try asks YouTube again, every way
-            media._ROUTE_REFUSED.clear()
+            media.forget_video(job["source"]["url"])     # the next try asks YouTube again for this video, every way
 
 
 def _fetch_piece_once(job, clip, full_audio):
@@ -1185,8 +1188,9 @@ def _fetch_piece_once(job, clip, full_audio):
         clip["start"], clip["end"] = max(clip["start"], clip["src_offset"]), min(clip["end"], clip["src_end"])
         job.setdefault("width", meta["width"])
         job.setdefault("height", meta["height"])
-    except media.YouTubeBlocked:
-        clip.update(status="error", error="YouTube didn't send this part of the video just now. Press Try again in a few minutes.")
+    except media.YouTubeBlocked as e:      # what YouTube really said is kept for admins (jobs.public)
+        clip.update(status="error", error="YouTube didn't send this part of the video just now. Press Try again in a few minutes.",
+                    yt_detail=e.detail[-600:])
     except Exception as e:  # noqa: BLE001
         clip.update(status="error", error=f"Could not fetch this part of the video: {safe.friendly(e, 250)}")
 
@@ -1325,9 +1329,10 @@ def _run_job(job):
                 o["range_end"] = meta["duration"]
         span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
         # long videos, and styles that zoom in (they need more than 1080p): only each clip's stretch is fetched,
-        # at that quality, never the whole video. With Modal rendering, every clip's stretch is fetched there.
+        # at that quality, never the whole video. With Modal rendering (Twitch and Kick, never YouTube: see
+        # remote_render.use_for), every clip's stretch is fetched there.
         pieces = (span > LONG_VIDEO or meta["duration"] > LONG_VIDEO or meta["duration"] <= 0 or int(o["quality"]) > 1080
-                  or remote_render.enabled())
+                  or remote_render.use_for(src["url"]))
         if not pieces:  # shorter video: fetch all of it in the background while the audio is worked on
             video = fetch.submit(media.download, src["url"], d, int(o["quality"]), lambda p: vprog.update(p=p))
         part_only = bool(o["range_start"] or o["range_end"]) and not resuming and not forcing
@@ -1398,7 +1403,7 @@ def _run_job(job):
     def make(clip, words_now):
         began[clip["id"]] = time.time()
         if src["type"] == "url" and (pieces or not whole_video()):
-            if remote_render.enabled():
+            if remote_render.use_for(src["url"]):
                 clip["remote"] = True        # fetched and rendered on Modal in render_one
             else:
                 _fetch_piece(job, clip, audio)
@@ -1421,7 +1426,8 @@ def _run_job(job):
     cpus = os.cpu_count() or 4
     # clips are made side by side: most of a clip's time is waiting (its piece downloading, the AI listening), not CPU.
     # With Modal doing the rendering this machine only waits, so a few more at once.
-    renders = ThreadPoolExecutor((4 if cpus < 8 else min(8, cpus // 3)) if remote_render.enabled() else max(2, min(6, cpus // 3)))
+    on_modal = remote_render.use_for(src.get("url") or "")
+    renders = ThreadPoolExecutor((4 if cpus < 8 else min(8, cpus // 3)) if on_modal else max(2, min(6, cpus // 3)))
     futures = []
     step = BLOCK * 16000 if span > PROGRESSIVE_FROM else hi - lo
     blocks = [(x, min(hi, x + step)) for x in range(lo, hi, step)] or [(lo, hi)]
@@ -1670,6 +1676,8 @@ def _worker(quick_only=False):
             _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
         except Exception as e:  # noqa: BLE001
             (Path(job["dir"]) / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
+            if isinstance(e, media.YouTubeBlocked):      # what YouTube really said, for admins (jobs.public)
+                job["yt_detail"] = e.detail[-1200:]
             if kind == "job":
                 for c in job["clips"]:
                     if c.get("status") in ("queued", "rendering"):

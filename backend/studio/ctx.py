@@ -9,6 +9,7 @@ import contextlib
 import contextvars
 
 _uid = contextvars.ContextVar("peakcut_uid", default=None)
+_admin = contextvars.ContextVar("peakcut_admin", default=False)     # is the person asking an admin (web requests)
 
 
 class NoUser(RuntimeError):
@@ -24,6 +25,11 @@ def uid() -> str:
 
 def uid_or_none():
     return _uid.get()
+
+
+def is_admin() -> bool:
+    """Is this web request from an admin? (Never true in background work, which has no one asking.)"""
+    return _admin.get()
 
 
 def set_uid(u):

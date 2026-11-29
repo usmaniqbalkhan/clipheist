@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import tempfile
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -76,8 +77,10 @@ async def cut_route(request: Request):
     p = await request.json()
     try:
         data = await run_in_threadpool(cut, p)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(500, str(e)[-600:]) from None
+    except Exception as e:  # noqa: BLE001 - what really went wrong goes to Modal's log and back to the server
+        traceback.print_exc()
+        extra = getattr(e, "detail", "") or (str(e.__cause__) if e.__cause__ else "")
+        raise HTTPException(500, (str(e)[-600:] + (" || " + extra[-600:] if extra else ""))) from None
     return Response(data, media_type="application/zip")
 
 

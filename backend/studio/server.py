@@ -243,6 +243,7 @@ class Gate:
             await send(message)
 
         token = ctx._uid.set(user.id if user else None)
+        atoken = ctx._admin.set(bool(user and user.is_admin))
         try:
             if user and path == "/api/sync" and method == "GET":
                 # By far the most common request. When nothing of this user's changed it is answered right here:
@@ -252,6 +253,7 @@ class Gate:
                     return await JSONResponse(quick)(scope, receive, send_with_headers)
             await self.inner(scope, receive, send_with_headers)
         finally:
+            ctx._admin.reset(atoken)
             ctx._uid.reset(token)
 
 
@@ -2487,8 +2489,11 @@ def apps_put(request: Request, body: dict = Body(...)):
 @app.get("/api/youtube-cookies")
 def yt_cookies_get(request: Request):
     _admin(request)
-    f = config.YT_COOKIES
-    return {"saved": f.is_file(), "updated": int(f.stat().st_mtime) if f.is_file() else 0}
+    f, last = config.YT_COOKIES, media.LAST_REFUSAL
+    # the last time YouTube refused a video every way, with what it said: the real reason, for admins only
+    return {"saved": f.is_file(), "updated": int(f.stat().st_mtime) if f.is_file() else 0,
+            "last_refusal": {"at": int(last.get("at") or 0), "video": last.get("video", ""), "detail": last.get("detail", "")}
+            if last else None}
 
 
 @app.put("/api/youtube-cookies")
@@ -2506,7 +2511,7 @@ def yt_cookies_put(request: Request, body: dict = Body(...)):
         f.write_text(text, encoding="utf-8")
         with contextlib.suppress(OSError):
             f.chmod(0o600)
-    media._yt_refused_until = 0.0        # try YouTube again straight away
+    media.reset_youtube_refusals()       # every refusal forgotten: the next YouTube link is tried at once, every way
     return yt_cookies_get(request)
 
 
