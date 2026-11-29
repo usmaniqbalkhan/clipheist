@@ -855,12 +855,11 @@ def _apply_credits(job, p, new=True):
     jobs.save(job)
 
 
-def _one_more_clip() -> dict:
-    """A copy, or a clip moved to another moment, is a new clip: there must be one left for it."""
-    p = _credits()
+def _one_more_clip(p):
+    """A copy, or a clip moved to another moment, is a new clip: there must be one left for it. `p` is _credits(),
+    asked before taking _create_lock (it can wait on Supabase); only this sum is done under the lock."""
     if _left(p) <= 0:
         raise HTTPException(402, BOOKED)
-    return p
 
 
 def _job_slots():
@@ -1089,10 +1088,10 @@ def create_from_file(file: UploadFile = File(...), options: str = Form("{}"), cr
                 if size > limit:
                     raise HTTPException(413, f"That file is too big. The limit is {config.MAX_UPLOAD_MB} MB.")
                 f.write(chunk)
+        cred = _credits()              # (asked before the lock: it can wait on Supabase, and nobody else should)
         try:
             with _create_lock:
                 _job_slots()
-                cred = _credits()
                 job = jobs.create({"type": "file", "path": str(tmp), "name": name}, opts, enqueue=False, creator=creator or None)
                 _apply_credits(job, cred)
         except (ValueError, TypeError):
@@ -1254,10 +1253,10 @@ def upload_finish(upid: str):
             raise HTTPException(409, f"Piece {missing[0] + 1} of {meta['parts']} has not arrived yet.")
         if sum(p.stat().st_size for p in parts) != meta["size"]:
             raise HTTPException(400, "The pieces do not add up to the file.")
+        cred = _credits()              # (asked before the lock: it can wait on Supabase, and nobody else should)
         try:
             with _create_lock:
                 _job_slots()
-                cred = _credits()
                 job = jobs.create({"type": "file", "path": "", "name": meta["name"]}, meta["options"], enqueue=False,
                                   creator=meta["creator"] or None)
                 _apply_credits(job, cred)
@@ -1315,8 +1314,9 @@ def clip_anyway(jid: str):
     if (job.get("source") or {}).get("type") != "url" and not jobs._source_files(job):
         raise HTTPException(400, "The original upload is no longer on our server. Upload the video again to clip it.")
     _job_slots()
+    cred = _credits()
     with _create_lock:               # ClipHeist: it makes new clips, so only as many as are left
-        _apply_credits(job, _credits(), new=False)
+        _apply_credits(job, cred, new=False)
         job["options"]["force"] = True
         job.update(status="queued", stage="Waiting to look again", progress=0.0, error=None)
     jobs.enqueue(job)
@@ -1335,9 +1335,13 @@ def rerender(jid: str, cid: str, body: dict = Body(...)):
     _throttle("render:" + ctx.uid(), 20, 600, "That's a lot of re-makes in a short time. Wait a few minutes.")
     try:
         # ClipHeist: moved to another moment it is a new clip, and costs one; so does a clip that failed before it
-        # was ever charged (it is charged when it is made at last)
+        # was ever charged (it is charged when it is made at last). Trims and text edits need no balance at all.
+        need = jobs.new_moment(clip, body) or bool(clip.get("bill"))
+        cred = _credits() if need else None
         with _create_lock:
-            bill = (jobs.new_moment(clip, body) or bool(clip.get("bill"))) and not _one_more_clip().get("unlimited")
+            bill = need and not cred.get("unlimited")
+            if bill:
+                _one_more_clip(cred)
             jobs.request_render(jid, cid, body, bill=bill)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
@@ -1397,9 +1401,12 @@ def copy_clip(jid: str, cid: str, body: dict = Body(...)):
     if job["status"] in ("queued", "running") or clip.get("status") in ("queued", "rendering"):
         raise HTTPException(409, "This clip is still being made. Try again when it has finished.")
     _throttle("render:" + ctx.uid(), 20, 600, "That's a lot of re-makes in a short time. Wait a few minutes.")
+    cred = _credits()
     try:
         with _create_lock:           # ClipHeist: a copy is one more clip, so one must be left for it
-            new = jobs.copy_clip(jid, cid, body, bill=not _one_more_clip().get("unlimited"))
+            if not cred.get("unlimited"):
+                _one_more_clip(cred)
+            new = jobs.copy_clip(jid, cid, body, bill=not cred.get("unlimited"))
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     return {"job": jobs.public(job), "clip": new}

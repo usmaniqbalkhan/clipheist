@@ -60,7 +60,7 @@ const typo = order('o4', { product: { id: PRO, metadata: { plan: 'Pro ', clips: 
 await send('order.paid', typo);
 check('a known product with a typo in its metadata uses its own plan and clips', [rows.o4?.plan, rows.o4?.clips], ['pro', 150]);
 answer = 400;
-check('a row the database refuses is acknowledged (a retry would fail the same way)', await send('order.paid', order('o5')), [202, 'not stored']);
+check('a row the database refuses is a failed delivery, so Polar retries and shows it (never dropped quietly)', await send('order.paid', order('o5')), [500, 'storage error']);
 answer = 503;
 check('the database down: Polar is asked to retry', (await send('order.paid', order('o6')))[0], 500);
 answer = null;

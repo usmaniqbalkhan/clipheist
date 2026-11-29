@@ -542,9 +542,20 @@ def restyle():
             save(job)
 
 
+def paid_span(clip) -> tuple:
+    """The moment this clip was made (and paid) for: where it was when it was first made, or last moved at a cost.
+    Clips from before this was kept: where they are now."""
+    p = clip.get("paid_span")
+    if isinstance(p, (list, tuple)) and len(p) == 2:
+        return float(p[0]), float(p[1])
+    return float(clip["start"]), float(clip["end"])
+
+
 def new_moment(clip, changes: dict) -> bool:
-    """Do these times make the clip of another moment? Less than half of the new clip is in the old one. Trimming
-    or stretching a clip is editing it; moving it elsewhere in the video makes a new clip, and costs one."""
+    """Do these times make the clip of another moment? Less than half of the new clip is in the moment it was paid
+    for. Trimming or stretching a clip is editing it; moving it elsewhere in the video makes a new clip, and costs
+    one. It is measured from the paid moment, never from the last edit, so a clip can't be walked along the video
+    for free a few seconds at a time."""
     try:
         a = round(float(changes.get("start", clip["start"])), 2)
         b = round(float(changes.get("end", clip["end"])), 2)
@@ -552,13 +563,15 @@ def new_moment(clip, changes: dict) -> bool:
         return False                     # refused as invalid times by request_render
     if not (math.isfinite(a) and math.isfinite(b)) or b <= a:
         return False
-    return min(b, clip["end"]) - max(a, clip["start"]) < 0.5 * (b - a)
+    s, e = paid_span(clip)
+    return min(b, e) - max(a, s) < 0.5 * (b - a)
 
 
 def request_render(jid, cid, changes: dict, bill=False):
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
     new = dict(clip)
+    new["paid_span"] = list(paid_span(clip))     # (a clip from before it was kept: the moment it is at now)
     if "captions" in changes:
         new.update(clean_options({"captions": changes["captions"]}))
     for k in ("start", "end"):
@@ -943,12 +956,15 @@ def render_one(job, clip, words, audio=None):
         if out is None:
             out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
-        if clip.pop("bill", None) and _bill(job):   # ClipHeist: charged once it is made; a failed or dropped clip never is
-            clip["charged"] = True
+        if clip.pop("bill", None):       # ClipHeist: charged once it is made; a failed or dropped clip never is
+            clip["paid_span"] = [clip["start"], clip["end"]]   # the moment paid for: moves are measured from here
+            if _bill(job):
+                clip["charged"] = True
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
         (d / "clips" / f"{clip['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
         if clip["version"] == 1:
             clip.setdefault("made_at", time.time())
+            clip.setdefault("paid_span", [clip["start"], clip["end"]])
             # what the AI wrote, before anyone edits it: the only text a "same link, made once" copy may carry
             clip.setdefault("ai_text", {k: clip.get(k) for k in OWN_TEXT})
             creators.log(job["creator"], f"Clip ready (score {clip['score']}): {clip['title'] or clip['hook']}")

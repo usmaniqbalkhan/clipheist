@@ -17,7 +17,9 @@ if sql.is_file():
                      ("deleting an order recalculates the buyer", "after insert or update or delete on public.orders" in s
                       and "perform recalc_profile(old.email)" in s),
                      ("a sign-up never fails over an old profile with that email", "exception when unique_violation" in s),
-                     ("a refund is final in the database too", "old.status = 'refunded' and new.status <> 'refunded'" in s)):
+                     ("a refund is final in the database too", "old.status = 'refunded' and new.status <> 'refunded'" in s),
+                     ("a changed sign-in email never resets a paid plan (no email-change trigger)",
+                      "create trigger on_auth_user_email_changed" not in s)):
         print(("PASS " if ok else "FAIL ") + name)
 node = shutil.which("node")
 if not node or not HOOK.is_file():

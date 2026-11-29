@@ -60,8 +60,10 @@ def on_clip(job, clip):
     if job.get("kind") != "live" or not enabled():
         return
     try:
-        spend(job["user"], 1)
-        job["charged"] = int(job.get("charged") or 0) + 1
+        if not clip.get("charged"):      # a copy, or a clip moved to another moment, was charged as it was made
+            spend(job["user"], 1)        # (jobs.render_one): never twice
+            job["charged"] = int(job.get("charged") or 0) + 1
+            clip["charged"] = True
         p = profile(job["user"], fresh=True)
         if not p.get("unlimited") and p["left"] <= 0:
             from . import live

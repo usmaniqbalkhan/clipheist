@@ -65,21 +65,10 @@ begin
 end $$;
 revoke all on function public.on_new_user() from public, anon, authenticated;
 
--- ...and a person who changes their email keeps their profile matched to it (the app finds profiles by email)
-create or replace function public.on_user_email_change()
-returns trigger language plpgsql security definer set search_path = public as $$
-begin
-  update profiles set email = 'stale+' || id::text || '@invalid', updated_at = now()
-   where lower(email) = lower(new.email) and id <> new.id;
-  update profiles set email = lower(new.email), updated_at = now() where id = new.id;
-  perform recalc_profile(new.email);
-  return new;
-end $$;
-revoke all on function public.on_user_email_change() from public, anon, authenticated;
-
+-- (An earlier draft of this file kept profiles.email in step with a changed sign-in email. That recalculated the
+-- plan from orders still stored under the old address and reset a paying user to free, so it is taken out again.)
 drop trigger if exists on_auth_user_email_changed on auth.users;
-create trigger on_auth_user_email_changed after update of email on auth.users
-  for each row when (old.email is distinct from new.email) execute function public.on_user_email_change();
+drop function if exists public.on_user_email_change();
 
 -- ---------------------------------------------------------------- 4. a refund is final
 create or replace function public.keep_refund()

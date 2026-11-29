@@ -124,10 +124,10 @@ export async function POST(request) {
     await upsertOrder(row);
   } catch (err) {
     console.error('polar-webhook:', order?.id, err.message);
-    // a row the database refuses (a check it fails) never succeeds on a retry: acknowledged and logged. Anything
-    // else (the database down, a wrong key) is retried, so the order is stored once it is fixed.
-    if ([400, 409, 422].includes(err.status)) return new Response('not stored', { status: 202 });
-    return new Response('storage error', { status: 500 });   // Polar retries on 5xx
+    // Any database error is a failed delivery, even a refusal (a column missing after a schema change, say): Polar
+    // retries it and shows it as failed, so a paid order is never dropped without anyone seeing. Unknown plans and
+    // clip counts never get this far (toOrderRow).
+    return new Response('storage error', { status: 500 });
   }
   return new Response('ok', { status: 202 });
 }

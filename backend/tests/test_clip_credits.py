@@ -1,9 +1,10 @@
 """ClipHeist: clips and the clip balance.
-- A video of up to 20 minutes (one part) gets as many clips as were asked for, not 5 at most.
+- A video of up to 20 minutes (one part) gets as many clips as were asked for, not 5 (or 8) at most.
 - "Same link, made once" matches a video made from the app page, compares everything that changes the clips, and
   hands over only the made clips and what the AI wrote: never another person's own text, posts or schedule.
-- Every way of making new clips respects the balance: copies, a clip moved to another moment, Clip anyway, and
-  several videos at once. Each clip is charged once, when it is made; a failed or dropped clip never is.
+- Every way of making new clips respects the balance: copies, a clip moved to another moment (measured from the
+  moment paid for, so it can't be walked along the video for free), Clip anyway, and several videos at once. Each
+  clip is charged once, when it is made (a live one too); a failed or dropped clip never is.
 - The clip editor's Update and Copy keep the clip's template; an old style or layout picked really applies.
 - An upload never says "Opening the link"; a failing tidy step never turns a finished video into an error.
 The slow parts (video, audio, speech, the AI, the encoder) are replaced by stand-ins."""
@@ -66,15 +67,24 @@ jobs.slim = lambda *a, **k: 0       # cutting the source down needs a real video
 asked = []
 
 
-def fake_find(words, db_, duration, title, uploader, n, mn, mx, log, **k):
-    """An AI that finds as many moments as it is asked for, while the part has room for them (one every 40 s)."""
+def fake_ask_ai(prompt, **k):
+    """An AI that gives as many moments as the prompt asks for ("Pick up to N moments"), while the part of the
+    transcript it was shown has room for them (a 20-second moment every 30 s). The real find_clips runs around it,
+    so its own limits on what it asks for are tested too."""
+    import re
+    n = int(re.search(r"Pick up to (\d+) moments", prompt).group(1))
     asked.append(n)
-    return [{"start": 40.0 * i, "end": 40.0 * i + 30, "score": 90 - i % 50, "hook": "LOOK", "title": f"Moment {i}",
-             "description": "", "hashtags": [], "highlight_words": [], "category": "other", "reason": ""}
-            for i in range(min(n, int(duration // 40)))], {"model": "test-model", "tokens": 1}
+    seen = [float(x) for x in re.findall(r"^\[(\d+(?:\.\d+)?)\]", prompt.split("<transcript>")[-1], re.M)]
+    a, b = min(seen), max(seen)
+    out, i = [], 0
+    while i < n and a + 30 * i + 20 <= b:
+        out.append({"start": a + 30 * i, "end": a + 30 * i + 20, "score": 90 - i % 50, "hook": "LOOK", "title": f"Moment {i}",
+                    "description": "", "hashtags": [], "highlight_words": [], "category": "other", "reason": ""})
+        i += 1
+    return out, "test-model", 1
 
 
-brain.find_clips = fake_find
+brain.ask_ai = fake_ask_ai
 stages = []
 
 
@@ -94,7 +104,7 @@ def upload_job(uid, minutes, opts):
 me, mine = person("maker@example.com")
 
 # ---- (a) a video of up to 20 minutes gets the clips asked for
-for want, minutes, expect in ((10, 18, 10), (20, 18, 20), (6, 10, 6), (20, 30, 20)):
+for want, minutes, expect in ((10, 10, 10), (20, 10, 20), (10, 18, 10), (20, 18, 20), (6, 10, 6), (20, 30, 20)):
     job = upload_job(me.id, minutes, {"max_clips": want})
     spent.clear()
     with ctx.as_user(me.id):
@@ -255,6 +265,46 @@ check("one clip left: moving a clip to another moment is accepted", (r.status_co
 with ctx.as_user(cara.id):
     jobs.render_one(done_job, clip, [])
 check("...and costs one clip once it is made", spent, [1])
+
+# a clip can't be walked along the video for free, half its length at a time: moves count from the moment paid
+# for (200-230 s here), not from its last edit
+PROFILE.update(left=0)
+spent.clear()
+r = caras.post(f"/api/jobs/{jid}/clips/{cid}/render", json={"start": 185, "end": 215}, headers=H)
+check("no clips left: moving a clip by half its length is still an edit", (r.status_code, clip.get("bill")), (200, None))
+with ctx.as_user(cara.id):
+    jobs.render_one(done_job, clip, [])
+r = caras.post(f"/api/jobs/{jid}/clips/{cid}/render", json={"start": 170, "end": 200}, headers=H)
+check("...but the next half step has left the moment it was paid for, and is refused", r.status_code, 402)
+PROFILE.update(left=1)
+r = caras.post(f"/api/jobs/{jid}/clips/{cid}/render", json={"start": 170, "end": 200}, headers=H)
+with ctx.as_user(cara.id):
+    jobs.render_one(done_job, clip, [])
+check("...and with a clip left it costs one, and the new moment is the one paid for",
+      (r.status_code, spent, jobs.paid_span(clip)), (200, [1], (170.0, 200.0)))
+
+# a live recording's clip is charged once: a copy charged as it is made is not charged again when it is ready
+PROFILE.update(left=5)
+spent.clear()
+on_ready, enabled = list(jobs.on_clip_ready), credits.enabled
+jobs.on_clip_ready[:] = [credits.on_clip]
+credits.enabled = lambda: True
+done_job["kind"] = "live"
+clip["status"] = "done"
+with ctx.as_user(cara.id):
+    never = jobs.copy_clip(jid, cid, {}, bill=True)
+    never = next(c for c in done_job["clips"] if c["id"] == never)
+    never.update(status="error", version=0)          # a live clip that failed before it was ever made...
+    again = jobs.copy_clip(jid, never["id"], {}, bill=True)
+    again = next(c for c in done_job["clips"] if c["id"] == again)
+    jobs.render_one(done_job, again, [])             # ...copied, and the copy made: its first version
+check("a live clip copied and made is charged once, not twice", (spent, again.get("charged")), ([1], True))
+never.pop("bill", None)
+with ctx.as_user(cara.id):
+    jobs.render_one(done_job, never, [])             # made at last with no bill of its own: charged as it is ready
+check("...and a live clip not charged yet is still charged when it is ready", spent, [1, 1])
+done_job["kind"] = "video"
+jobs.on_clip_ready[:], credits.enabled = on_ready, enabled
 
 # Clip anyway: refused at 0, and capped at what is left
 empty = upload_job(cara.id, 4, {"max_clips": 6})
