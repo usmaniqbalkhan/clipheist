@@ -996,8 +996,7 @@ def create_from_link(body: dict = Body(...)):
             job = jobs.clone_ready(ready, opts_in, creator=creator, watermark=bool(cred.get("watermark")))
             from . import credits
             try:
-                credits.spend(ctx.uid(), len(job["clips"]))
-                job["charged"] = len(job["clips"])
+                job["charged"] = credits.spend(ctx.uid(), len(job["clips"])) or 0
                 jobs.save(job)
             except Exception:  # noqa: BLE001
                 pass

@@ -60,7 +60,7 @@ def on_clip(job, clip):
     if job.get("kind") != "live" or not enabled():
         return
     try:
-        job["charged"] = int(job.get("charged") or 0) + spend(job["user"], 1)
+        job["charged"] = int(job.get("charged") or 0) + int(spend(job["user"], 1) or 0)
         p = profile(job["user"], fresh=True)
         if not p.get("unlimited") and p["left"] <= 0:
             from . import live

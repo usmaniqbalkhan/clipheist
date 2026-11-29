@@ -93,6 +93,45 @@ with ctx.as_user(me):
 # ---- the same link with no part chosen: still not a recording (it is a video with a start)
 r = c.post("/api/jobs", json={"url": VOD}, headers=ORIGIN)
 check("a past-broadcast link with no part chosen is not recorded either", (r.status_code, r.json().get("kind"), len(started)), (200, "video", 0))
+# fetched whole, a broadcast still on air never ends (yt-dlp reads it from the live edge on): the broadcast so far is
+# fetched, with an end, and the video itself only clip by clip
+whole = []
+media.download = lambda *a, **k: whole.append(a) or (_ for _ in ()).throw(Fetched())
+LINKS[VOD]["duration"] = 600.0          # short enough that a finished video would be fetched whole in the background
+media._PREVIEWS[VOD]["duration"] = 600.0
+
+
+def run_vod(options):
+    got.clear()
+    with ctx.as_user(me):
+        jb = jobs.get(c.post("/api/jobs", json={"url": VOD, "options": options}, headers=ORIGIN).json()["id"])
+        try:
+            jobs._run_job(jb)
+            return "nothing"
+        except jobs.HandedOver:
+            return "handed over"
+        except Fetched:
+            return "downloaded"
+        except RuntimeError as e:
+            return str(e)
+        finally:
+            jobs._set(jb, status="error")      # out of the way: only so many videos can be in progress at once
+
+
+how = run_vod({})
+check("...and when its turn comes, the broadcast so far is fetched, with an end", (how, got.get("start"), got.get("end")),
+      ("downloaded", 0.0, 600.0))
+check("...and the video is never fetched whole", whole, [])
+how = run_vod({"range_start": 120})
+check("a From with no To still gets an end: where the broadcast is now", (how, got.get("start"), got.get("end")),
+      ("downloaded", 120, 600.0))
+LINKS[VOD]["duration"] = 0.0
+how = run_vod({})
+check("a broadcast on air whose length can't be read asks for a part, and fetches nothing",
+      ("Choose a part" in how, got), (True, {}))
+LINKS[VOD]["duration"] = 55853.0
+media._PREVIEWS[VOD]["duration"] = 55853.0
+check("...and none of these is recorded", len(started), 0)
 
 # ---- the channel itself with a part chosen: a part of what is still happening can't be fetched; said plainly
 media._PREVIEWS[CHAN] = {"title": "summit1g day", "uploader": "summit1g", "duration": 0.0, "is_live": True, "thumb": ""}
@@ -177,6 +216,37 @@ check("the finished clip takes the last one off the balance", (ROW["clips_used"]
 check("...the recording stops, and waiting requests are dropped", (len(stops), ses.manual), (1, []))
 credits.on_clip(ses.job, dict(ses.job["clips"][0], id="clip999"))
 check("a clip that still finishes later is never charged past the balance", (ROW["clips_used"], ses.job.get("charged")), (3, 1))
+# a spend() that says nothing back (None) is taken as nothing spent: the clip is still counted and the recording stopped
+real_spend = credits.spend
+credits.spend = lambda uid, n: None
+ses.manual.append({"start": 100.0, "end": 110.0})
+n_stops = len(stops)
+credits.on_clip(ses.job, dict(ses.job["clips"][0], id="clip998"))
+check("...and a spend() that returns nothing still stops the recording and drops requests",
+      (len(stops) - n_stops, ses.manual, ses.job.get("charged")), (1, [], 1))
+credits.spend = real_spend
+# Clip-now requests cleared (out of clips) while the AI is still describing one of them: skipped quietly, no error
+ses.ended = True
+ses.manual.extend([{"start": 100.0, "end": 110.0}, {"start": 110.0, "end": 120.0}])
+had = len(ses.job["clips"])
+
+
+def describe_then_clear(*a, **k):
+    with ses.lock:
+        ses.manual.clear()          # what credits.on_clip does when the balance reaches 0
+    return {"score": 0, "category": "other", "hook": "h", "title": "t", "description": "", "hashtags": [], "highlight_words": []}
+
+
+real_describe, brain.describe = brain.describe, describe_then_clear
+try:
+    ses._manual_step()
+    err = ""
+except Exception as e:  # noqa: BLE001
+    err = repr(e)
+brain.describe = real_describe
+check("Clip-now requests cleared while one was being described are skipped, with no error",
+      (err, len(ses.job["clips"]), ses.manual), ("", had, []))
+ses.ended = False
 
 # ---- auto-record while out of clips: says so once, looks nothing up, tries again by itself once there are clips
 looked = []

@@ -836,6 +836,8 @@ class Session:
 
     def _manual_step(self):
         for req in [m for m in self.manual if m["end"] <= self.t_done or self.ended]:
+            if req not in self.manual:
+                continue         # cleared while an earlier one was being made (the last clip on the balance was used)
             text = " ".join(w["w"] for w in self.words if req["start"] <= w["s"] <= req["end"])
             usage.set_context(self.job["creator"], self.job["title"] or "Live stream")
             try:
@@ -846,7 +848,10 @@ class Session:
                 self.job["ai"]["last_error"] = str(e)[-200:]
                 c = {"score": 0, "category": "other", "hook": "", "title": self.job["title"],
                      "description": "", "hashtags": [], "highlight_words": []}
-            self.manual.remove(req)
+            with self.lock:
+                if req not in self.manual:
+                    continue     # cleared while the AI was asked (credits.on_clip, out of clips): not made
+                self.manual.remove(req)
             c.update(start=round(req["start"], 2), end=round(min(req["end"], self.samples / SR), 2), score=0, asked=True)
             if req.get("why"):
                 c["reason"] = req["why"]
