@@ -1,4 +1,4 @@
-// Polar webhook -> Supabase orders. Deployed by Vercel at https://clipheist.site/api/polar-webhook
+// Polar webhook -> Supabase orders. Deployed by Vercel at <the site>/api/polar-webhook
 //
 // Polar signs each event (Standard Webhooks). We verify the signature, then upsert the order into
 // public.orders with the Supabase secret key. A database trigger recalculates the buyer's plan and clip
@@ -39,13 +39,31 @@ export async function verifySignature(body, headers, secret) {
   return false;
 }
 
-// Turn a Polar order into our orders row, or null if it isn't one of our plans.
-export function toOrderRow(order, refunded) {
+const PLANS = new Set(['starter', 'pro', 'premium']);
+const normPlan = (p) => { const s = String(p ?? '').trim().toLowerCase(); return PLANS.has(s) ? s : null; };
+const normClips = (c) => { const n = Number(c); return Number.isInteger(n) && n > 0 ? n : null; };
+
+// Fully refunded? Only then are the order's clips taken back. A partial refund keeps the order (and its clips):
+// Polar sends order.refunded for partial refunds too, so the order's own status and amounts decide, not the event.
+export function fullyRefunded(order) {
+  if (order?.status === 'refunded') return true;
+  if (order?.status === 'partially_refunded') return false;
+  const refunded = Number(order?.refunded_amount) || 0;
+  const total = Number(order?.total_amount ?? order?.amount);
+  return refunded > 0 && Number.isFinite(total) && refunded >= total;
+}
+
+// Turn a Polar order into our orders row, or null if it isn't one of our plans. A plan or clip count in the
+// product's metadata is only used when it is one the database accepts; a typo there falls back to PRODUCTS.
+export function toOrderRow(order) {
   const productId = order.product_id || order.product?.id;
   const meta = order.product?.metadata || {};
   const known = PRODUCTS[productId] || {};
-  const plan = meta.plan || known.plan;
-  const clips = Number(meta.clips || known.clips);
+  if ((meta.plan != null && !normPlan(meta.plan)) || (meta.clips != null && !normClips(meta.clips))) {
+    console.warn('polar-webhook: bad product metadata', productId, JSON.stringify(meta).slice(0, 200));
+  }
+  const plan = normPlan(meta.plan) || normPlan(known.plan);
+  const clips = normClips(meta.clips) || normClips(known.clips);
   const email = (order.customer?.email || order.customer_email || order.billing_email || '').toLowerCase();
   if (!plan || !clips || !email) return null;
   return {
@@ -55,24 +73,31 @@ export function toOrderRow(order, refunded) {
     clips,
     amount: order.total_amount ?? order.net_amount ?? order.amount ?? null,
     currency: order.currency || null,
-    status: refunded || order.status === 'refunded' ? 'refunded' : 'paid',
+    status: fullyRefunded(order) ? 'refunded' : 'paid',
     product_id: productId || null,
     polar_customer_id: order.customer_id || order.customer?.id || null,
     updated_at: new Date().toISOString(),
   };
 }
 
+// A refund always overwrites the stored order. A "paid" row only ever adds an order that is not stored yet, so an
+// order.paid that arrives (or is retried) after the refund never gives the clips back.
 async function upsertOrder(row) {
+  const resolution = row.status === 'refunded' ? 'merge-duplicates' : 'ignore-duplicates';
   const res = await fetch(`${process.env.SUPABASE_URL}/rest/v1/orders?on_conflict=id`, {
     method: 'POST',
     headers: {
       apikey: process.env.SUPABASE_SECRET_KEY,
       'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates,return=minimal',
+      Prefer: `resolution=${resolution},return=minimal`,
     },
     body: JSON.stringify(row),
   });
-  if (!res.ok) throw new Error(`Supabase ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const err = new Error(`Supabase ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    err.status = res.status;
+    throw err;
+  }
 }
 
 export async function POST(request) {
@@ -86,18 +111,23 @@ export async function POST(request) {
   const type = event?.type;
   const order = event?.data;
   const handled = type === 'order.paid' || type === 'order.refunded' || (type === 'order.updated' && order?.status === 'refunded');
-  if (!handled) return new Response('ignored', { status: 202 });
+  if (!handled || !order) return new Response('ignored', { status: 202 });
 
-  const row = toOrderRow(order, type === 'order.refunded');
+  const row = toOrderRow(order);
   if (!row) {
-    console.warn('polar-webhook: order without plan/clips/email', order?.id);
+    // possibly a paid order that needs attention by hand: logged in full, and acknowledged so Polar stops retrying
+    console.error('polar-webhook: order without a known plan/clips/email', order?.id, order?.product_id || order?.product?.id,
+      JSON.stringify(order?.product?.metadata || {}).slice(0, 200));
     return new Response('not a ClipHeist plan', { status: 202 });
   }
   try {
     await upsertOrder(row);
   } catch (err) {
-    console.error('polar-webhook:', err.message);
-    return new Response('storage error', { status: 500 });   // Polar retries on 5xx
+    console.error('polar-webhook:', order?.id, err.message);
+    // Any database error is a failed delivery, even a refusal (a column missing after a schema change, say): Polar
+    // retries it and shows it as failed, so a paid order is never dropped without anyone seeing. Unknown plans and
+    // clip counts never get this far (toOrderRow).
+    return new Response('storage error', { status: 500 });
   }
   return new Response('ok', { status: 202 });
 }

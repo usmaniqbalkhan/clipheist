@@ -10,6 +10,7 @@ import numpy as np
 from . import ai, config, games, usage, roman
 
 WINDOW_SEC, OVERLAP_SEC = 15 * 60, 60
+PER_ANSWER = 30            # the most moments asked for in one AI answer (a video asks for 20 clips at most)
 
 SCHEMA = {
     "type": "ARRAY",
@@ -450,7 +451,10 @@ def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=
     while t < duration:
         windows.append((t, min(duration, t + WINDOW_SEC)))
         t += WINDOW_SEC - OVERLAP_SEC
-    per_window = max(2, min(8, int(np.ceil(max_clips * 1.5 / len(windows))) + 1))
+    # As many moments as the clips asked for need, with some to spare, never a fixed few: a video of up to 15
+    # minutes is one window, so a cap of 8 here capped the whole video at 8 clips. PER_ANSWER is only what one
+    # answer of the AI can hold (each moment is a few hundred characters of text), and is more than any video asks.
+    per_window = max(2, min(PER_ANSWER, int(np.ceil(max_clips * 1.5 / len(windows))) + 1))
     extra = _game_rules(game)
     for a, b in windows:
         chunk = [l for l in lines if a <= l["s"] < b]

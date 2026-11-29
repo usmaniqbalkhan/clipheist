@@ -165,7 +165,7 @@ def public(job) -> dict:
     """What the browser may see: no server paths, no owner id."""
     out = {k: v for k, v in job.items() if k not in HIDDEN}
     out["source"] = {k: v for k, v in job["source"].items() if k != "path"}
-    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for")}
+    out["clips"] = [{k: v for k, v in c.items() if k not in ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for", "ai_text")}
                     for c in job["clips"] if c.get("status") != "dropped"]
     ai = job.get("ai") or {}
     out["ai"] = {"tokens": ai.get("tokens", 0), "note": ai.get("note", ""), "used": bool(ai.get("model"))}   # never the model, never raw errors
@@ -357,28 +357,27 @@ def running_now() -> int:
     return _q.running
 
 
-def create(source: dict, options: dict, enqueue=True, creator=None, kind="video") -> dict:
-    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:10]
+def resolve_options(options, creator=None) -> tuple:
+    """(options, campaign, creator) exactly as create() stores them for a new video: the streamer's or campaign's
+    settings, then what was picked for this video, then the template's look, layout and the quality it needs.
+    Nothing is written. "Same link, made once" compares with this, so the two can never drift apart."""
     c = creators.get(creator) if creator else None
     asked = creators.campaign(c, (options or {}).get("campaign"))      # a video without a streamer can have one too
     camp = ((options or {}).get("campaign") if asked and asked.get("ready", True) else (c or {}).get("campaign_use", "")) or ""
     if c:
-        d = creators.root(c["id"]) / ("live" if kind == "live" else "videos") / jid
         s = creators.settings_for(c, camp)          # a campaign's own result rules win over the creator's
         base = {**DEFAULTS, **{k: s[k] for k in ("max_clips", "min_len", "max_len", "style", "layout", "captions", "lang") if k in s},
                 "hook_text": creators.clean_hook(s.get("hook_text")),
                 "description_text": creators.clean_description(s.get("description_text"))}
         if s.get("focus"):
             base["focus"] = s["focus"]
+        base.update(cap_lang=c.get("cap_lang") or "")   # the streamer's caption language, unless the video picks its own
     else:
-        d, base, creator = config.user_dir(ctx.uid()) / "jobs" / jid, dict(DEFAULTS), None
+        base = dict(DEFAULTS)
         if camp and asked:                          # no streamer: the campaign's own result rules
             base.update({k: asked["rules"][k] for k in ("max_clips", "min_len", "max_len", "style", "layout") if k in asked["rules"]})
             if asked["rules"].get("focus"):
                 base["focus"] = asked["rules"]["focus"]
-    d.mkdir(parents=True)
-    if c:                                           # the streamer's caption language, unless the video picks its own
-        base.update(cap_lang=c.get("cap_lang") or "")
     picked = clean_options(options)
     opts = {**base, **picked}
     # the look of its clips: the template picked for this video, else the streamer's, else the account's default
@@ -390,6 +389,17 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
         opts["quality"] = render.needed_height(opts["look"], (c or {}).get("cam"))
     if opts["min_len"] >= opts["max_len"]:
         opts["min_len"] = max(5, opts["max_len"] - 5)
+    return opts, camp, c
+
+
+def create(source: dict, options: dict, enqueue=True, creator=None, kind="video") -> dict:
+    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:10]
+    opts, camp, c = resolve_options(options, creator)
+    if c:
+        d = creators.root(c["id"]) / ("live" if kind == "live" else "videos") / jid
+    else:
+        d, creator = config.user_dir(ctx.uid()) / "jobs" / jid, None
+    d.mkdir(parents=True)
     job = {"id": jid, "user": ctx.uid(), "kind": kind, "creator": creator, "dir": str(d), "created": time.time(), "source": source,
            "options": opts, "status": "queued", "stage": "Waiting", "progress": 0.0,
            "title": source.get("name", ""), "uploader": "", "duration": 0, "clips": [], "error": None, "ai": {},
@@ -484,15 +494,18 @@ def update_text(jid, cid, changes: dict):
     return clip
 
 
-def copy_clip(jid, cid, changes: dict):
-    """A new clip from this one, with the changes: the original and where it was posted stay as they are."""
+def copy_clip(jid, cid, changes: dict, bill=False):
+    """A new clip from this one, with the changes: the original and where it was posted stay as they are. With
+    bill, the new clip takes one clip off the balance once it is made (render_one)."""
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
     n = 2
     while any(c["id"] == f"{cid}-{n}" for c in job["clips"]):
         n += 1
-    new = {k: v for k, v in clip.items() if k not in ("posts", "file", "cover", "made_at")}
-    new.update(id=f"{cid}-{n}", status="queued", error=None, asked=True)   # its version carries on: no second listen, no auto-post
+    new = {k: v for k, v in clip.items() if k not in ("posts", "file", "cover", "made_at", "bill", "charged")}
+    new.update(id=f"{cid}-{n}", status="queued", error=None, asked=True, copy_of=cid)   # its version carries on: no second listen, no auto-post
+    if bill:
+        new["bill"] = True
     job["clips"].insert(job["clips"].index(clip) + 1, new)
     save(job)
     try:
@@ -523,8 +536,8 @@ def restyle():
                 o.update(template=tid, look=look, layout=look["layout"])
                 changed = True
         for clip in job.get("clips") or []:
-            if clip.get("status") != "queued" or not clip.get("look"):
-                continue
+            if clip.get("status") != "queued" or not clip.get("look") or not clip.get("template"):
+                continue                 # (no template: a look of an old caption style picked for this clip)
             tid, look = templates.pick(clip.get("template") if templates.get(clip.get("template")) else None, c)
             if look != clip["look"]:
                 clip.update(template=tid, look=look, layout=look["layout"])
@@ -533,10 +546,36 @@ def restyle():
             save(job)
 
 
-def request_render(jid, cid, changes: dict):
+def paid_span(clip) -> tuple:
+    """The moment this clip was made (and paid) for: where it was when it was first made, or last moved at a cost.
+    Clips from before this was kept: where they are now."""
+    p = clip.get("paid_span")
+    if isinstance(p, (list, tuple)) and len(p) == 2:
+        return float(p[0]), float(p[1])
+    return float(clip["start"]), float(clip["end"])
+
+
+def new_moment(clip, changes: dict) -> bool:
+    """Do these times make the clip of another moment? Less than half of the new clip is in the moment it was paid
+    for. Trimming or stretching a clip is editing it; moving it elsewhere in the video makes a new clip, and costs
+    one. It is measured from the paid moment, never from the last edit, so a clip can't be walked along the video
+    for free a few seconds at a time."""
+    try:
+        a = round(float(changes.get("start", clip["start"])), 2)
+        b = round(float(changes.get("end", clip["end"])), 2)
+    except (TypeError, ValueError):
+        return False                     # refused as invalid times by request_render
+    if not (math.isfinite(a) and math.isfinite(b)) or b <= a:
+        return False
+    s, e = paid_span(clip)
+    return min(b, e) - max(a, s) < 0.5 * (b - a)
+
+
+def request_render(jid, cid, changes: dict, bill=False):
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
     new = dict(clip)
+    new["paid_span"] = list(paid_span(clip))     # (a clip from before it was kept: the moment it is at now)
     if "captions" in changes:
         new.update(clean_options({"captions": changes["captions"]}))
     for k in ("start", "end"):
@@ -551,23 +590,31 @@ def request_render(jid, cid, changes: dict):
         raise ValueError("This moment was not in the saved part of the stream, so it can't be made again.")
     if not 3 <= new["end"] - new["start"] <= 180:
         raise ValueError("A clip can be 3 to 180 seconds long.")
+    # the old caption style and layout choices, only when they really change: the editor always sends both as they are
+    legacy = [k for k in ("style", "layout") if k in changes and str(changes[k])[:20] != str(clip.get(k) or "")]
     for k in ("hook", "title", "description", "style", "layout"):
         if k in changes:
             new[k] = str(changes[k])[:{"hook": 60, "title": 100, "description": 2000}.get(k, 20)]
+    if new.get("style") not in render.STYLES:
+        new["style"] = DEFAULTS["style"]
+    if new.get("layout") not in render.LAYOUTS:
+        new["layout"] = DEFAULTS["layout"]
     if changes.get("template"):                      # made again with another template
         t = templates.get(str(changes["template"])[:12])
         if not t:
             raise ValueError("That style isn't there any more. Pick another one.")
         new.update(template=t["id"], look=templates.clean_look(t["look"]), layout=t["look"]["layout"])
-    elif "style" in changes or "layout" in changes:  # the old caption style and layout choices
-        new.pop("look", None)
-        new["template"] = ""
+    elif "style" in legacy:      # another caption style: the look of that old style, no longer a template's
+        new.update(template="", look=templates.legacy(new["style"], new["layout"]))
+    elif legacy:                 # only another layout: the template's look keeps everything else, as a new video does
+        look = new["look"] if isinstance(new.get("look"), dict) else templates.legacy(new["style"], new["layout"])
+        new["look"] = {**look, "layout": new["layout"]}
+    if isinstance(new.get("look"), dict):
+        new["layout"] = new["look"]["layout"]
     if "hashtags" in changes:
         new["hashtags"] = _tags(changes["hashtags"])
-    if new.get("style") not in render.STYLES:
-        new["style"] = DEFAULTS["style"]
-    if new.get("layout") not in render.LAYOUTS:
-        new["layout"] = DEFAULTS["layout"]
+    if bill:                     # a clip at another moment: one clip off the balance once it is made (render_one)
+        new["bill"] = True
     new.pop("draft", None)
     clip.update(new, status="queued")
     clip.pop("draft", None)
@@ -745,6 +792,36 @@ def sources_of(creator_id, limit=8) -> list:
     return out[:limit]
 
 
+def _bill(job) -> bool:
+    """ClipHeist: one clip off the owner's balance, for a clip that has just been made. False when the balance could
+    not be reached (the clip is kept either way, and is not charged later by surprise)."""
+    try:
+        from . import credits
+        credits.spend(job["user"], 1)
+    except Exception:  # noqa: BLE001 - never lose a clip over a billing hiccup
+        traceback.print_exc()
+        return False
+    with _lock:                          # a video's clips are made side by side
+        job["charged"] = int(job.get("charged") or 0) + 1
+    return True
+
+
+def reserved_clips(uid, leave_out=None) -> int:
+    """ClipHeist: clips this person is owed but not charged for yet: what their videos in line or being made may
+    still make, and the copies and re-made moments waiting. Taken off the balance before new work is accepted, so
+    several videos sent at once can never make more clips than are left."""
+    n = 0
+    for j in list(_by_user.get(uid, {}).values()):
+        if j is leave_out:
+            continue
+        clips = list(j.get("clips") or [])
+        if j.get("kind") == "video" and j.get("status") in ("queued", "running"):
+            n += max(0, int((j.get("options") or {}).get("max_clips") or 0) - sum(1 for c in clips if c.get("charged")))
+        else:
+            n += sum(1 for c in clips if c.get("bill") and c.get("status") in ("queued", "rendering"))
+    return n
+
+
 def render_one(job, clip, words, audio=None):
     d = Path(job["dir"])
     clip["status"] = "rendering"
@@ -884,10 +961,17 @@ def render_one(job, clip, words, audio=None):
         if out is None:
             out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
+        if clip.pop("bill", None):       # ClipHeist: charged once it is made; a failed or dropped clip never is
+            clip["paid_span"] = [clip["start"], clip["end"]]   # the moment paid for: moves are measured from here
+            if _bill(job):
+                clip["charged"] = True
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
         (d / "clips" / f"{clip['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
         if clip["version"] == 1:
             clip.setdefault("made_at", time.time())
+            clip.setdefault("paid_span", [clip["start"], clip["end"]])
+            # what the AI wrote, before anyone edits it: the only text a "same link, made once" copy may carry
+            clip.setdefault("ai_text", {k: clip.get(k) for k in OWN_TEXT})
             creators.log(job["creator"], f"Clip ready (score {clip['score']}): {clip['title'] or clip['hook']}")
             save(job)
             for fn in on_clip_ready:
@@ -1291,7 +1375,7 @@ def _run_job(job):
     elif forcing:
         _set(job, status="running", stage="Getting the video again", progress=0.05, error=None, clips=[], done_blocks=0)
     else:
-        _set(job, status="running", stage="Opening the link", step=1, started=time.time(), progress=0.02, error=None, clips=[], ai={}, done_blocks=0,
+        _set(job, status="running", stage="Opening the link" if src["type"] == "url" else "Opening your video", step=1, started=time.time(), progress=0.02, error=None, clips=[], ai={}, done_blocks=0,
              candidates=[])
     speech = o.get("lang") if fetch_model.known(o.get("lang")) else fetch_model.DEFAULT   # the language spoken
     if not forcing:
@@ -1550,7 +1634,10 @@ def _run_job(job):
         # Every part of the video is read, and its best moments are kept as candidates. Only once the whole video
         # has been read are the strongest candidates made into clips, so a great moment near the end is not lost
         # to weaker ones found earlier.
-        per_part = max(2, min(5, math.ceil(int(o["max_clips"]) * 1.5 / len(blocks)) + 1))
+        # As many candidates as the clips asked for need (with some to spare), never a fixed few: a video of up to
+        # 20 minutes is one part, so a cap here was a cap on the whole video. Clips already made count against it.
+        still = max(1, int(o["max_clips"]) - len(job["clips"]))
+        per_part = max(2, math.ceil(still * 1.5 / len(blocks)) + 1)
         s0 = int((a - lo) / 16000)
         found, ai = brain.find_clips(bw, db[s0: s0 + int((b - a) / 16000) + 1], (b - a) / 16000, job["title"],
                                      job["uploader"], per_part, int(o["min_len"]), int(o["max_len"]), notes.append,
@@ -1582,7 +1669,7 @@ def _run_job(job):
         _set(job, stage=f"Rendering {len(best)} clips", step=5)
     for c in best:
         c.update(id=f"clip{len(job['clips']) + 1:02d}", style=o["style"], layout=o["layout"],
-                 captions=o.get("captions", True), status="queued", version=0)
+                 captions=o.get("captions", True), status="queued", version=0, bill=True)
         if o.get("look"):
             c.update(look=o["look"], template=o.get("template", ""))
         if o.get("hook_text"):        # the person's own big text, on every clip, in place of the AI's
@@ -1624,14 +1711,8 @@ def _run_job(job):
     if forcing and not clips:
         stage = "Done, but there was no speech to clip"
     _set(job, status="done", stage=stage, progress=1.0, took=round(time.time() - t0))
-    if not job.get("charged"):
-        made = sum(1 for c in clips if c.get("status") == "done")
-        try:
-            from . import credits
-            job["charged"] = credits.spend(job["user"], made) or 0     # what really came off (never past the balance)
-            save(job)
-        except Exception:  # noqa: BLE001 - never lose the clips over a billing hiccup
-            import traceback; traceback.print_exc()
+    # ClipHeist: each clip was charged as it was made (render_one), so a failed or dropped one never is, and "Clip
+    # anyway" or a restart charges only the clips it makes
     try:
         from . import notices
         name = job.get("title") or job["source"].get("name") or "your video"
@@ -1646,7 +1727,8 @@ def _run_job(job):
         slim(job, audio)                 # only the clips are kept from here on (only with PEAKCUT_TIDY=1)
     except Exception:  # noqa: BLE001 - the video is done either way; housekeeping tries again later
         traceback.print_exc()
-    del audio
+    # audio is not deleted here: a clip given up on by _wait_for_clips may still be running and reading it. It is
+    # freed once the last of those threads lets go of it.
 
 
 def _worker(quick_only=False):
@@ -1732,9 +1814,16 @@ def start():
 
 
 # ---------------------------------------------------------------- same link, made once
-# When anyone pastes a link that was already clipped with the same look (style, layout, quality, lengths, part of
-# the video), the finished clips are copied into the new person's library at once instead of being made again.
-SAME_LOOK = ("style", "layout", "quality", "min_len", "max_len", "range_start", "range_end")
+# When anyone pastes a link that was already clipped with the same settings, the finished clips are copied into the
+# new person's library at once instead of being made again. Everything that changes what the clips look like or say
+# must match: the look of the template, captions and their language, the language spoken, the person's own big text
+# and description, the part of the video, the lengths and the quality. A video made for a streamer or a campaign is
+# never handed over (it carries their logo, tags and settings), and only clips never re-made by their owner are.
+SAME_LOOK = ("look", "style", "layout", "quality", "min_len", "max_len", "range_start", "range_end", "captions", "lang",
+             "cap_lang", "hook_text", "description_text", "focus")
+# what a handed-over clip never carries: where its owner posted or scheduled it, their unsaved edits, their billing
+PERSONAL = ("posts", "draft", "made_at", "asked", "bill", "charged", "copy_of")
+OWN_TEXT = ("title", "description", "hashtags", "hook")     # replaced by what the AI first wrote (ai_text)
 
 
 def canonical_url(url: str) -> str:
@@ -1754,24 +1843,32 @@ def canonical_url(url: str) -> str:
     return f"{host}{path}".lower()
 
 
-def find_ready(url: str, options: dict, watermark=False):
-    """A finished video from the same link with the same look and enough clips, from any user."""
+def _reusable(c, look) -> bool:
+    """A clip as the AI first made it, with the same look: never re-made or copied by its owner."""
+    return bool(c.get("status") == "done" and c.get("src") and Path(c["src"]).is_file() and int(c.get("version") or 0) == 1
+                and isinstance(c.get("ai_text"), dict) and c.get("look") == look and not c.get("copy_of"))
+
+
+def find_ready(url: str, options: dict, watermark=False, creator=None):
+    """A finished video from the same link with the same settings and enough clips, from any user."""
     key = canonical_url(url)
-    want = {**DEFAULTS, **clean_options(options)}
+    want, camp, c = resolve_options(options, creator)
+    if c or camp:                 # a streamer's or a campaign's clips are always made for them
+        return None
     best = None
     with _lock:
         pool = list(_jobs.values())
     for j in pool:
         if j.get("status") != "done" or j.get("kind") != "video" or j.get("source", {}).get("type") != "url":
             continue
-        if canonical_url(j["source"].get("url", "")) != key:
+        if j.get("creator") or j.get("campaign") or canonical_url(j["source"].get("url", "")) != key:
             continue
         o = j.get("options") or {}
         if any(o.get(k) != want.get(k) for k in SAME_LOOK) or bool(j.get("watermark")) != bool(watermark):
             continue
-        done = [c for c in j.get("clips", []) if c.get("status") == "done" and c.get("src") and Path(c["src"]).is_file()]
+        done = [x for x in j.get("clips", []) if _reusable(x, want["look"])]
         if watermark:   # free-plan clips only when they carry today's mark (older ones may show an old domain)
-            done = [c for c in done if c.get("mark") == render.mark_text()]
+            done = [x for x in done if x.get("mark") == render.mark_text()]
         if not done or (len(done) < int(want["max_clips"]) and int(o.get("max_clips", 0)) < int(want["max_clips"])):
             continue
         if not best or len(done) > len(best[1]):
@@ -1780,26 +1877,31 @@ def find_ready(url: str, options: dict, watermark=False):
 
 
 def clone_ready(found, options: dict, creator=None, watermark=False) -> dict:
-    """Copy finished clips into a new job for the current user. Returns the new job (already done)."""
+    """Copy finished clips into a new job for the current user. Returns the new job (already done). Only the made
+    videos and what the AI wrote about them come across: never the first owner's own text, posts or schedule."""
     import shutil as _sh
     src_job, done = found
-    want = {**DEFAULTS, **clean_options(options)}
     job = create(dict(src_job["source"]), options, enqueue=False, creator=creator)
+    o = job["options"]
     d = Path(job["dir"])
     (d / "clips").mkdir(exist_ok=True)
     sd = Path(src_job["dir"])
     for name in ("words.json", "clips/thumb.jpg"):
         if (sd / name).is_file():
             _sh.copyfile(sd / name, d / name)
-    picked = sorted(done, key=lambda c: -float(c.get("score") or 0))[: int(want["max_clips"])]
+    picked = sorted(done, key=lambda c: -float(c.get("score") or 0))[: int(o["max_clips"])]
     picked.sort(key=lambda c: c.get("start", 0))
     clips = []
     for c in picked:
-        for f in (sd / "clips").glob(f"{c['id']}.*"):
-            _sh.copyfile(f, d / "clips" / f.name)
-        nc = {k: v for k, v in c.items()}
-        if nc.get("src"):
-            nc["src"] = str(d / "clips" / Path(nc["src"]).name)
+        nc = {k: v for k, v in c.items() if k not in PERSONAL}
+        nc.update({k: c["ai_text"][k] for k in OWN_TEXT if k in c["ai_text"]})
+        nc.update(template=o.get("template", ""), look=o.get("look"), made_at=time.time())
+        for name in {Path(c["src"]).name, c.get("file"), c.get("cover"), f"{c['id']}.ass"} - {None, ""}:   # its video files only
+            if (sd / "clips" / name).is_file():
+                _sh.copyfile(sd / "clips" / name, d / "clips" / name)
+        nc["src"] = str(d / "clips" / Path(c["src"]).name)
+        post = {k: nc.get(k) for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
+        (d / "clips" / f"{nc['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
         clips.append(nc)
     for k in ("title", "uploader", "duration", "width", "height", "lang", "transcript_from", "word_count"):
         if k in src_job:

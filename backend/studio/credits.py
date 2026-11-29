@@ -78,7 +78,9 @@ def on_clip(job, clip):
     if job.get("kind") != "live" or not enabled():
         return
     try:
-        job["charged"] = int(job.get("charged") or 0) + int(spend(job["user"], 1) or 0)
+        if not clip.get("charged"):      # a copy, or a clip moved to another moment, was charged as it was made
+            job["charged"] = int(job.get("charged") or 0) + int(spend(job["user"], 1) or 0)   # (jobs.render_one): never twice
+            clip["charged"] = True
         p = profile(job["user"], fresh=True)
         if not p.get("unlimited") and p["left"] <= 0:
             from . import live
@@ -94,9 +96,9 @@ def on_clip(job, clip):
 
 
 def spend(uid: str, n: int) -> int:
-    """Take n clips off the user's balance (once per finished video; once per clip of a live recording), never more
-    than are left: clips_used never goes past clips_total (a balance that went past it would quietly eat clips
-    bought later). Returns how many came off."""
+    """Take n clips off the user's balance (once per clip made, live or not), never more than are left: clips_used
+    never goes past clips_total (a balance that went past it would quietly eat clips bought later). Returns how many
+    came off."""
     if n <= 0:
         return 0
     u = _user(uid)

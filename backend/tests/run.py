@@ -114,7 +114,9 @@ def main() -> int:
                 ("ClipHeist: a pasted live link is recorded and clipped as it happens", ["tests/test_live_link.py"]),
                 ("ClipHeist: sign-in on the website only, the hand-off, the website's address everywhere", ["tests/test_site_signin.py"]),
                 ("ClipHeist: past broadcasts and chosen parts are not recorded; live clips within the balance; jump checks on top",
-                 ["tests/test_live_rules.py"])]
+                 ["tests/test_live_rules.py"]),
+                ("ClipHeist: clips asked for, same link made once, and the clip balance", ["tests/test_clip_credits.py"]),
+                ("ClipHeist: Polar refunds and plans on the website's webhook", ["tests/test_polar_webhook.py"])]
         for name, args in runs:
             print(f"\n=== {name} ===", flush=True)
             r = subprocess.run([sys.executable, *args], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
