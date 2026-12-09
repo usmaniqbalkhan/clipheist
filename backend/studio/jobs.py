@@ -241,13 +241,19 @@ def _set(job, **kw):
 
 CANCELLED = "Cancelled by you."
 
-# A YouTube video that every way refused is asked again after these waits (seconds) before the video is given up on.
-# Meanwhile its card says what is happening and counts down, instead of failing at once.
-YT_WAITS = (45, 90, 150)
+# A YouTube video that every way refused is asked again after these waits (seconds) before the video is given up on:
+# about two hours in all, the time the app tells people a long stream can take to come in. Meanwhile its card says
+# the download is still going and counts down to the next try, instead of failing at once.
+YT_WAITS = (45, 90, 150, 300, 600, 900, 1200, 1200, 1200, 1200)
+
+
+def _left(sec: float) -> str:
+    sec = int(sec) + 1
+    return f"{sec // 60} min {sec % 60:02d} s" if sec >= 60 else f"{sec} s"
 
 
 def _patient(job, fn, *a, **k):
-    """fn(*a, **k), asked again a few times minutes apart when YouTube turns the video away."""
+    """fn(*a, **k), asked again minutes apart, for up to about two hours, when YouTube turns the video away."""
     for n, wait in enumerate((*YT_WAITS, None)):
         try:
             return fn(*a, **k)
@@ -256,7 +262,8 @@ def _patient(job, fn, *a, **k):
                 raise
         end = time.time() + wait
         while time.time() < end:
-            _set(job, stage=f"YouTube is slow to hand this video over. Asking again in {int(end - time.time()) + 1} s "
+            _set(job, stage=f"Still downloading. A long stream can take 1 to 2 hours to come in, and clipping starts "
+                            f"the moment it does. Asking YouTube again in {_left(end - time.time())} "
                             f"(try {n + 2} of {len(YT_WAITS) + 1})")
             time.sleep(max(0.05, min(5, end - time.time())))
         media.forget_video(job["source"]["url"])      # the next try asks YouTube again, every way

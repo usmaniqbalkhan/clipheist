@@ -139,6 +139,7 @@ with media.youtube_cookies(YT) as c:
 check("...and an emptied file is not saved", b"\tadmin" in config.YT_COOKIES.read_bytes())
 
 # ---- a refused video is asked again, patiently, with the wait on its card
+jobs.YT_WAITS_REAL = jobs.YT_WAITS
 jobs.YT_WAITS = (0.2, 0.2)
 saved = jobs.save
 jobs.save = lambda job: None
@@ -158,7 +159,7 @@ def flaky():
 
 check("refused twice, then handed over: the video goes on", jobs._patient(job, flaky), "meta")
 check("...asked three times, forgetting the refusal before each new try", (len(tries), len(forgot)), (3, 2))
-check("...and its card said it was waiting, counting down", any("Asking again in" in (s or "") for s in stages))
+check("...and its card said it was waiting, counting down", any("Asking YouTube again in" in (s or "") and "1 to 2 hours" in (s or "") for s in stages))
 tries.clear()
 
 
@@ -181,6 +182,8 @@ try:
 except jobs.Cancelled:
     got = "cancelled"
 check("cancelled while waiting: it stops at once", (got, len(tries)), ("cancelled", 1))
+check("the waits add up to about two hours", 6000 <= sum(jobs.YT_WAITS_REAL) <= 8000)
+check("a wait over a minute reads in minutes", jobs._left(250.2), "4 min 11 s")
 jobs.save, media.forget_video = saved, real_forget
 
 # ---- Supabase kept awake

@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import Landing from './Landing.jsx';
-import { goToApp, useAuth } from '../components/AuthContext.jsx';
+import { goToApp, keepPastedLink, useAuth } from '../components/AuthContext.jsx';
 
 // clipheist.site/start: the app sends signed-out people here. Signed in: straight back into the app.
 // Not yet: the landing page with the Google sign-in window open, then on into the app.
 export default function Start() {
   const auth = useAuth();
   const done = useRef(false);
+  useEffect(() => { keepPastedLink(); }, []);
   useEffect(() => {
     if (!auth?.ready || done.current) return;
     if (!auth.enabled) { done.current = true; goToApp(); return; }

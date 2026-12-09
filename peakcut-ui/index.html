@@ -2307,7 +2307,7 @@ const opts = (map, val) => Object.entries(map).map(([k, v]) => `<option value="$
 async function api(path, opt) {
   const r = await fetch(path, opt);
   if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in."); }
-  if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} throw new Error(typeof d === "string" ? d : "Something went wrong"); }
+  if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} const e = new Error(typeof d === "string" ? d : "Something went wrong"); e.status = r.status; throw e; }
   return r.json();
 }
 const send = (path, body, method = "POST") => api(path, {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body ?? {})});
@@ -3747,6 +3747,9 @@ function drawAtt() {
 async function lookUp(u) {
   try { return await api("/api/preview?url=" + encodeURIComponent(u)); }
   catch (e) {
+    // YouTube turned the quick look away (503): the link is still good. The download keeps asking YouTube for up to
+    // two hours, and the video's card says so, so the link is taken without its picture instead of shown as broken.
+    if (e.status === 503) return {title: "YouTube video", uploader: u};
     if (e instanceof TypeError) {           // the request itself dropped (network blip): try once more quietly
       await new Promise(r => setTimeout(r, 800));
       try { return await api("/api/preview?url=" + encodeURIComponent(u)); }
@@ -3903,7 +3906,7 @@ async function makeClipsRun() {
   if (sp && sp.state === "missing" && A.langOk !== lang) return langNote(A, lang);
   $("#langnote")?.remove();
   A.busy = true; drawAtt();
-  let started = 0, failed = 0;
+  let started = 0, failed = 0, linksStarted = 0;
   // the new video in view, without scrolling past the top of the page: the first video shows the page from the top
   const showCard = el => {
     const sc = $("main"); if (!el || !sc) return;
@@ -3930,7 +3933,7 @@ async function makeClipsRun() {
   };
   for (const {l, ph} of links2) {
     l.sending = true; drawAtt();
-    try { const j = await send("/api/jobs", {url: l.url, options: opts, creator: who}); l.state = "done"; started++; done(ph, j); }
+    try { const j = await send("/api/jobs", {url: l.url, options: opts, creator: who}); l.state = "done"; started++; linksStarted += j?.kind === "live" || j?.status === "done" ? 0 : 1; done(ph, j); }
     catch (e) { l.state = "bad"; l.msg = e.message; failed++; done(ph); }
     l.sending = false; drawAtt();
   }
@@ -3945,13 +3948,25 @@ async function makeClipsRun() {
   A.files = A.files.filter(f => { if (f.state === "done") { URL.revokeObjectURL(f.src); return false; } return true; });
   A.busy = false; drawAtt();
   if (started) {
-    toast(`${started === 1 ? "Your video is" : started + " videos are"} being clipped now.`, "ok");
+    if (linksStarted) downloadNote(linksStarted);
+    else toast(`${started === 1 ? "Your video is" : started + " videos are"} being clipped now.`, "ok");
     tick();
   } else if (failed) {
     // say why right here: people missed the small reason on the video and reported "not working" instead
     const why = [...A.links.filter(l => l.state === "bad").map(l => l.msg), ...A.files.filter(f => f.state === "error").map(f => f.err)].filter(Boolean);
     toast(why.length ? `Couldn't start: ${why[0]}${why.length > 1 ? ` (and ${why.length - 1} more)` : ""}` : "Nothing was started. Check the video below for the reason.", "bad");
   }
+}
+
+// Said once a link is sent: a full stream is a big download, so people know to expect a wait and that they can leave.
+function downloadNote(n) {
+  const d = $("#formdlg");
+  d.innerHTML = `<form method="dialog" class="dlg"><h2>Download started</h2>
+    <p class="help">${n === 1 ? "Your video is" : n + " videos are"} downloading now. A long stream can take 1 to 2 hours to come in.
+      Clipping starts the moment it does, and the clips show up here under All videos.</p>
+    <p class="help">You can close this page. The download keeps going on our side.</p>
+    <div class="dlg-foot"><button class="btn primary" value="ok" autofocus>Got it</button></div></form>`;
+  d.onclose = null; d.showModal();
 }
 
 /* ============================================================ clips + jobs */
@@ -4090,14 +4105,15 @@ function progHtml(j) {
       return `<li class="${st}"><span class="pd">${st === "done" ? ic("check") : st === "on" ? '<span class="spin"></span>' : k}</span><span class="pl">${l}</span></li>`; }).join("")}</ol>
     <div class="bar live"><i style="width:${Math.max(3, pct)}%"></i></div>
     <div class="pmeta"><span class="pstage">${esc(j.stage || "Starting")}</span><span><b>${pct}%</b>${j.started ? ` · <span class="elapsed" data-t0="${j.started}"></span>` : ""}</span></div>
-    ${j.status === "queued" ? "" : `<p class="peta" data-t0="${j.started || ""}" data-p="${j.progress || 0}" data-step="${step}">${etaText(j.started, j.progress, step)}</p>`}</div>`;
+    ${j.status === "queued" ? "" : `<p class="peta" data-t0="${j.started || ""}" data-p="${j.progress || 0}" data-step="${step}" data-f="${j.source?.type === "file" ? 1 : ""}">${etaText(j.started, j.progress, step, j.source?.type === "file")}</p>`}</div>`;
 }
 // How long is left, in plain words: guessed from how fast it has gone so far. Early on, before there is enough to go
 // on, it says what to expect instead, so nobody thinks it is stuck while a long video downloads.
-function etaText(t0, p, step) {
+function etaText(t0, p, step, file = false) {
   const gone = t0 ? Date.now() / 1000 - t0 : 0;
   if (step <= 2 && (p < 0.08 || gone < 25))
-    return "Getting the video. A long video can take a few minutes to come in, and clipping starts the moment it does. You can leave this page; the clips will be here.";
+    return file ? "Reading your video. Clipping starts in a moment. You can leave this page; the clips will be here."
+      : "Downloading. A long stream can take 1 to 2 hours to come in, and clipping starts the moment it does. You can leave this page; the clips will be here.";
   if (!t0 || p <= 0.02) return "Working out how long this will take…";
   const left = gone * (1 - p) / p;
   const m = Math.round(left / 60);
@@ -4106,7 +4122,7 @@ function etaText(t0, p, step) {
 setInterval(() => {
   document.querySelectorAll(".elapsed").forEach(e => { const s = Math.max(0, Math.round(Date.now() / 1000 - +e.dataset.t0));
     e.textContent = (s >= 60 ? Math.floor(s / 60) + "m " : "") + (s % 60) + "s"; });
-  document.querySelectorAll(".peta").forEach(e => { const t = etaText(+e.dataset.t0 || 0, +e.dataset.p || 0, +e.dataset.step || 1); if (e.textContent !== t) e.textContent = t; });
+  document.querySelectorAll(".peta").forEach(e => { const t = etaText(+e.dataset.t0 || 0, +e.dataset.p || 0, +e.dataset.step || 1, !!e.dataset.f); if (e.textContent !== t) e.textContent = t; });
 }, 1000);
 // The top of a video (its numbers change every couple of seconds) and its clips are drawn apart, and each clip
 // on its own: redrawing them all together rebuilt every clip picture on every refresh and made the page lag.
@@ -6651,6 +6667,7 @@ $("#main").addEventListener("scroll", () => $(".topbar").classList.toggle("stuck
     history.replaceState(null, "", location.pathname);
     setTimeout(() => ok ? toast(`${nm || ok} is connected. Pick it in a streamer's Setup to post there.`, "ok") : toast(err, "bad"), 300);
   }
+  if (q.get("link")) { try { sessionStorage.setItem("peakcut_link", q.get("link").slice(0, 500)); } catch {} history.replaceState(null, "", location.pathname); }
   if (q.get("verified")) { history.replaceState(null, "", location.pathname); setTimeout(() => toast("Email confirmed. You're ready to clip.", "ok"), 300); }
   if (q.get("verify_error")) { history.replaceState(null, "", location.pathname); setTimeout(() => toast(q.get("verify_error"), "bad"), 300); }
   if (location.pathname.startsWith("/app/")) { const [v, tab] = fromPath(location.pathname); S.view = v; S.ctab = v.startsWith("c:") && CTABS.includes(tab) ? tab : "clips"; }  // the address decides, before anything loads

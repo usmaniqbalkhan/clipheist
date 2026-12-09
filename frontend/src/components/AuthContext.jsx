@@ -15,7 +15,26 @@ export const APP_HOST = APP_HOME.replace(/^https?:\/\//, '') || 'the clipping ap
 
 // Into the clipping app, signed in: the app checks this Supabase session and opens its own, so nobody signs in twice.
 // The token travels in the #fragment, which browsers never send to any server or log.
+// A video link pasted on the landing page arrives as /start?site=<link> (or ?link=). It is kept here, across Google's
+// sign-in redirect, and handed to the app, which puts it in its link box ready to clip.
+const PASTED = 'ch_pasted_link';
+export function keepPastedLink() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const v = (q.get('site') || q.get('link') || '').trim();
+    if (v) sessionStorage.setItem(PASTED, v.slice(0, 300));
+  } catch { /* storage blocked */ }
+}
+function takePastedLink() {
+  try { const v = sessionStorage.getItem(PASTED) || ''; sessionStorage.removeItem(PASTED); return v; } catch { return ''; }
+}
+
 export async function goToApp(next = '/app') {
+  if (next === '/app') {
+    const link = takePastedLink();
+    const withLink = link ? `/app?link=${encodeURIComponent(link)}` : '';
+    if (withLink && withLink.length <= 195) next = withLink;   // the app takes a next address of up to 200 characters
+  }
   let token = '';
   try { token = (await supabase?.auth.getSession())?.data?.session?.access_token || ''; } catch { /* no session */ }
   window.location.href = token ? `${APP_HOME}/sso#t=${encodeURIComponent(token)}&next=${encodeURIComponent(next)}` : APP_HOME;
