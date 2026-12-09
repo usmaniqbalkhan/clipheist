@@ -262,9 +262,8 @@ def _patient(job, fn, *a, **k):
                 raise
         end = time.time() + wait
         while time.time() < end:
-            _set(job, stage=f"Still downloading. A long stream can take 1 to 2 hours to come in, and clipping starts "
-                            f"the moment it does. Asking YouTube again in {_left(end - time.time())} "
-                            f"(try {n + 2} of {len(YT_WAITS) + 1})")
+            _set(job, stage=f"Downloading. This video is coming in slowly; a long stream can take 1 to 2 hours. "
+                            f"Next part in {_left(end - time.time())}.")
             time.sleep(max(0.05, min(5, end - time.time())))
         media.forget_video(job["source"]["url"])      # the next try asks YouTube again, every way
 

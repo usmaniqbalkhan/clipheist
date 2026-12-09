@@ -9,6 +9,8 @@ const AFTER_LOGIN = 'ch-after-login';
 const TO_APP = 'ch-to-app';
 // Where the clipping app lives: VITE_APP_URL, set in Vercel (a local run points it at http://127.0.0.1:8765).
 // There is no built-in address: the old one belongs to someone else now.
+// The landing page (a separate site); signing out in the app ends there. Empty: stay on this site.
+export const LANDING = (import.meta.env.VITE_LANDING_URL ?? 'https://clipheist-landing-preview.vercel.app').replace(/\/+$/, '');
 export const APP_HOME = (import.meta.env.VITE_APP_URL || '').replace(/\/+$/, '');
 // The app's address as people read it, e.g. app.example.com
 export const APP_HOST = APP_HOME.replace(/^https?:\/\//, '') || 'the clipping app';
@@ -66,7 +68,11 @@ export function AuthProvider({ children }) {
     if (params.has('signout')) {
       params.delete('signout');
       window.history.replaceState(null, '', window.location.pathname + (params.toString() ? `?${params}` : '') + window.location.hash);
-      supabase.auth.signOut().finally(() => { if (alive) { setSession(null); setProfile(null); setReady(true); } });
+      // Signed out in the app: out of the website too, then back to the landing page people came in from.
+      supabase.auth.signOut().finally(() => {
+        if (LANDING) { window.location.replace(LANDING); return; }
+        if (alive) { setSession(null); setProfile(null); setReady(true); }
+      });
       return () => { alive = false; };
     }
     supabase.auth.getSession().then(({ data }) => {

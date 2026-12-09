@@ -159,7 +159,7 @@ def flaky():
 
 check("refused twice, then handed over: the video goes on", jobs._patient(job, flaky), "meta")
 check("...asked three times, forgetting the refusal before each new try", (len(tries), len(forgot)), (3, 2))
-check("...and its card said it was waiting, counting down", any("Asking YouTube again in" in (s or "") and "1 to 2 hours" in (s or "") for s in stages))
+check("...and its card said it was waiting, counting down", any((s or "").startswith("Downloading.") and "1 to 2 hours" in s and "Next part in" in s for s in stages))
 tries.clear()
 
 
