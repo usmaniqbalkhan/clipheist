@@ -4,11 +4,9 @@ import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
 import { DEAL_ENDS, useCountdown } from '../components/Countdown.jsx';
 import { SmoothAnchors } from '../components/useSmoothAnchors.js';
-import { useAuth, PLAN_NAMES, clipsLeft, APP_HOME, APP_HOST } from '../components/AuthContext.jsx';
+import { useAuth, PLAN_NAMES, clipsLeft, APP_HOME, APP_HOST, pendingBuy, setPendingBuy } from '../components/AuthContext.jsx';
 import useSpots from '../components/useSpots.js';
 import '../styles/pricing.css';
-
-const BUY_KEY = 'ch_buy_plan';
 
 const PLANS = [
   {
@@ -169,20 +167,18 @@ export default function Pricing() {
   const firstName = auth?.user?.user_metadata?.full_name || auth?.user?.user_metadata?.name;
 
   // /pricing?buy=pro (the landing page's plan buttons): sign in if needed, then straight to that plan's Polar checkout.
-  // The plan is kept across the sign-in, which comes back here as /pricing?step=plan.
+  // The plan is kept across the sign-in (the window or Google's own page), which comes back to this page.
   const buying = useRef(false);
   useEffect(() => {
     if (!auth?.ready || paid || buying.current) return;
     let want = params.get('buy');
-    try {
-      if (want) sessionStorage.setItem(BUY_KEY, want);
-      else if (params.get('step') === 'plan') want = sessionStorage.getItem(BUY_KEY);
-    } catch { /* storage blocked */ }
+    if (want) setPendingBuy(want);
+    else want = pendingBuy();
     const plan = PLANS.find((p) => p.name.toLowerCase() === String(want || '').toLowerCase());
     if (!plan) return;
     if (!auth.user) { auth.signIn(); return; }
     buying.current = true;
-    try { sessionStorage.removeItem(BUY_KEY); } catch { /* storage blocked */ }
+    setPendingBuy('');
     Promise.race([auth.savePlanChoice(plan.name.toLowerCase()), new Promise((r) => setTimeout(r, 600))])
       .catch(() => {}).finally(() => { window.location.href = checkoutUrl(plan, auth.user.email); });
   }, [auth?.ready, auth?.user]); // eslint-disable-line react-hooks/exhaustive-deps

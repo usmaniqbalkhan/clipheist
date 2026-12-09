@@ -31,6 +31,22 @@ function takePastedLink() {
   try { const v = sessionStorage.getItem(PASTED) || ''; sessionStorage.removeItem(PASTED); return v; } catch { return ''; }
 }
 
+// A plan picked on the landing page (/pricing?buy=pro), kept for 15 minutes across sign-in, Google's page included.
+// While one is waiting, signing in ends on that plan's checkout, never in the app.
+const BUY_KEY = 'ch_buy_plan';
+export function pendingBuy() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(BUY_KEY) || 'null');
+    return v && Date.now() - v.at < 15 * 60 * 1000 ? String(v.plan || '') : '';
+  } catch { return ''; }
+}
+export function setPendingBuy(plan) {
+  try {
+    if (plan) sessionStorage.setItem(BUY_KEY, JSON.stringify({ plan, at: Date.now() }));
+    else sessionStorage.removeItem(BUY_KEY);
+  } catch { /* storage blocked */ }
+}
+
 export async function goToApp(next = '/app') {
   if (next === '/app') {
     const link = takePastedLink();
@@ -99,7 +115,7 @@ export function AuthProvider({ children }) {
       y = sessionStorage.getItem(AFTER_LOGIN); sessionStorage.removeItem(AFTER_LOGIN);
       go = sessionStorage.getItem(TO_APP) === '1'; sessionStorage.removeItem(TO_APP);
     } catch { /* storage blocked */ }
-    if (go) { goToApp(); return; }
+    if (go && !pendingBuy()) { goToApp(); return; }
     if (y !== null && Number(y) > 0) setTimeout(() => window.scrollTo({ top: Number(y), behavior: 'instant' }), 500);
   }, [session]);
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { renderGoogleButton } from '../lib/google.js';
-import { goToApp, useAuth } from './AuthContext.jsx';
+import { goToApp, pendingBuy, useAuth } from './AuthContext.jsx';
 import { useDealOn } from './Countdown.jsx';
 import useSpots from './useSpots.js';
 
@@ -28,7 +28,7 @@ export default function JoinModal({ onClose, toApp = false }) {
       width: Math.min(340, btn.current.clientWidth || 340),
       onSignedIn: () => {
         onClose();
-        if (toApp) goToApp();
+        if (toApp && !pendingBuy()) goToApp();
         else navigate('/pricing?step=plan');
       },
       // The account service down or waking up answers with a server error or not at all: say so plainly, so
