@@ -31,7 +31,11 @@ export default function JoinModal({ onClose, toApp = false }) {
         if (toApp) goToApp();
         else navigate('/pricing?step=plan');
       },
-      onError: () => setError('Google sign-in did not finish. Please try again.'),
+      // The account service down or waking up answers with a server error or not at all: say so plainly, so
+      // nobody thinks their Google account is the problem.
+      onError: (e) => setError((e?.status >= 500 || /fetch|network|timed? ?out/i.test(e?.message || ''))
+        ? 'Our sign-in service did not answer just now. Wait a minute and press the button again.'
+        : 'Google sign-in did not finish. Please try again.'),
     }).catch(() => setError('Google sign-in could not load. Check your connection, or use the button below.'));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

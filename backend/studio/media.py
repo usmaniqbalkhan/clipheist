@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import config
+from . import config, proxies
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -46,7 +46,13 @@ def _routes() -> list:
     for n, p in enumerate(config.YT_PROXIES):
         out.append((f"via{n}", {"proxy": p}))
         out.append((f"via{n}-apps", {"proxy": p, **apps}))
-    if _ROUTE_LAST:
+    # a few addresses from the Webshare list (PEAKCUT_WEBSHARE_KEY), the ones that worked lately first
+    out += [(f"ws:{proxies.label(p)}", {"proxy": p}) for p in proxies.pick()]
+    if _ROUTE_LAST.startswith("ws:"):
+        # YouTube was refusing this server and a Webshare address got through: those are asked first now, instead
+        # of waiting for this machine to be refused again on every video
+        out.sort(key=lambda r: not r[0].startswith("ws:"))
+    elif _ROUTE_LAST:
         out.sort(key=lambda r: r[0] != _ROUTE_LAST)
     return out
 
@@ -100,8 +106,11 @@ def _yt(url, work):
                 got = work(extra)
         except Exception as e:  # noqa: BLE001
             said = str(e)
-            if _BOT_CHECK.search(said) or _DATA_REFUSED.search(said) or (extra.get("proxy") and _PROXY_DOWN.search(said)):
+            down = bool(extra.get("proxy") and _PROXY_DOWN.search(said))
+            if _BOT_CHECK.search(said) or _DATA_REFUSED.search(said) or down:
                 _ROUTE_REFUSED[(name, vid)] = time.time() + YT_VIDEO_PAUSE
+                if name.startswith("ws:"):
+                    (proxies.unreachable if down else proxies.refused)(extra["proxy"])
                 bot = bot or bool(_BOT_CHECK.search(said))
                 fails.append(f"{name}: {_tail(said)}")
                 last = e
@@ -109,6 +118,8 @@ def _yt(url, work):
                 continue
             raise
         _ROUTE_LAST = name
+        if name.startswith("ws:"):
+            proxies.worked(extra["proxy"])
         _STREAK.clear()                 # YouTube is answering this server: the row of refusals starts again
         _VIDEOS_OK[vid] = time.time()
         return got
@@ -127,7 +138,8 @@ def _yt(url, work):
     raise YouTubeBlocked(YT_VIDEO_BLOCKED, detail) from last
 
 
-_PROXY_DOWN = re.compile(r"Unable to connect to proxy|ProxyError|Tunnel connection failed|Connection refused", re.I)
+_PROXY_DOWN = re.compile(r"Unable to connect to proxy|ProxyError|Tunnel connection failed|Connection refused|"
+                         r"407|Proxy Authentication|timed out|Connection reset|RemoteDisconnected", re.I)
 YT_BLOCKED = ("YouTube isn't letting ClipHeist download videos right now. Upload the video file instead, or use a "
               "Twitch or Kick link. An admin can fix this by adding YouTube cookies under Settings, Connected apps. "
               "YouTube links will be tried again in a few minutes.")
@@ -261,9 +273,43 @@ def youtube_cookies(url: str):
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         yield {"cookiefile": path}
+        _keep_fresh_cookies(data, path)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(path)
+
+
+def _cookie_values(data: bytes) -> set:
+    """The cookies in a cookies.txt, as (domain, name, value), whatever its layout: yt-dlp writes the file back in
+    its own layout even when nothing in it changed."""
+    out = set()
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif not line or line.startswith("#"):
+            continue
+        f = line.split("\t")
+        if len(f) >= 7:
+            out.add((f[0], f[5], f[6]))
+    return out
+
+
+def _keep_fresh_cookies(old: bytes, path: str):
+    """YouTube swaps some of its cookies for new ones as they are used, and a saved set that is never updated stops
+    working within days. What yt-dlp wrote back is saved, unless an admin replaced or removed the cookies meanwhile."""
+    import os
+    try:
+        new = Path(path).read_bytes()
+        if not new or b"youtube.com" not in new or _cookie_values(new) == _cookie_values(old) \
+                or config.YT_COOKIES.read_bytes() != old:
+            return
+        tmp = config.YT_COOKIES.with_suffix(".new")
+        tmp.write_bytes(new)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config.YT_COOKIES)
+    except OSError:
+        pass
 
 
 @contextlib.contextmanager

@@ -557,6 +557,7 @@ img.av{object-fit:cover}
 .bar.live i{background:repeating-linear-gradient(-45deg,#000 0 8px,#2a2a2a 8px 16px);background-size:23px 23px;animation:barmove 1s linear infinite}
 @keyframes barmove{to{background-position:23px 0}}
 .pmeta{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--dim)}
+.peta{margin:8px 0 0;font-size:13px;line-height:1.45;color:var(--text)}
 .pstage{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:560px){.psteps .pl{display:none}.psteps{grid-template-columns:repeat(5,auto);justify-content:space-between}}
 .bar i{display:block;height:100%;background:var(--brand);border-radius:999px;transition:width .8s ease}
@@ -4088,10 +4089,25 @@ function progHtml(j) {
     <ol class="psteps">${STEPS.map(([i, l], n) => { const k = n + 1, st = k < step ? "done" : k === step ? "on" : "";
       return `<li class="${st}"><span class="pd">${st === "done" ? ic("check") : st === "on" ? '<span class="spin"></span>' : k}</span><span class="pl">${l}</span></li>`; }).join("")}</ol>
     <div class="bar live"><i style="width:${Math.max(3, pct)}%"></i></div>
-    <div class="pmeta"><span class="pstage">${esc(j.stage || "Starting")}</span><span><b>${pct}%</b>${j.started ? ` · <span class="elapsed" data-t0="${j.started}"></span>` : ""}</span></div></div>`;
+    <div class="pmeta"><span class="pstage">${esc(j.stage || "Starting")}</span><span><b>${pct}%</b>${j.started ? ` · <span class="elapsed" data-t0="${j.started}"></span>` : ""}</span></div>
+    ${j.status === "queued" ? "" : `<p class="peta" data-t0="${j.started || ""}" data-p="${j.progress || 0}" data-step="${step}">${etaText(j.started, j.progress, step)}</p>`}</div>`;
 }
-setInterval(() => document.querySelectorAll(".elapsed").forEach(e => { const s = Math.max(0, Math.round(Date.now() / 1000 - +e.dataset.t0));
-  e.textContent = (s >= 60 ? Math.floor(s / 60) + "m " : "") + (s % 60) + "s"; }), 1000);
+// How long is left, in plain words: guessed from how fast it has gone so far. Early on, before there is enough to go
+// on, it says what to expect instead, so nobody thinks it is stuck while a long video downloads.
+function etaText(t0, p, step) {
+  const gone = t0 ? Date.now() / 1000 - t0 : 0;
+  if (step <= 2 && (p < 0.08 || gone < 25))
+    return "Getting the video. A long video can take a few minutes to come in, and clipping starts the moment it does. You can leave this page; the clips will be here.";
+  if (!t0 || p <= 0.02) return "Working out how long this will take…";
+  const left = gone * (1 - p) / p;
+  const m = Math.round(left / 60);
+  return left < 50 ? "Almost done." : m <= 1 ? "About a minute left." : `About ${m} minutes left.`;
+}
+setInterval(() => {
+  document.querySelectorAll(".elapsed").forEach(e => { const s = Math.max(0, Math.round(Date.now() / 1000 - +e.dataset.t0));
+    e.textContent = (s >= 60 ? Math.floor(s / 60) + "m " : "") + (s % 60) + "s"; });
+  document.querySelectorAll(".peta").forEach(e => { const t = etaText(+e.dataset.t0 || 0, +e.dataset.p || 0, +e.dataset.step || 1); if (e.textContent !== t) e.textContent = t; });
+}, 1000);
 // The top of a video (its numbers change every couple of seconds) and its clips are drawn apart, and each clip
 // on its own: redrawing them all together rebuilt every clip picture on every refresh and made the page lag.
 function putClips(box, j, list) {
@@ -5849,7 +5865,7 @@ async function ytCookiesCard(logo) {
   return `<section class="set-sec"><h2>YouTube links</h2><p class="help">Only needed when YouTube links (videos or lives) fail with "YouTube isn't letting ClipHeist download".</p>
     <div class="apps"><div class="appcard"><div class="apphead"><span class="applogo">${logo}</span>
     <div class="apptx"><b>YouTube cookies</b><span>${st.saved ? `Saved ${esc(new Date(st.updated * 1000).toLocaleString())}. Used for every YouTube link.` : "None saved."}</span></div>
-    <div class="appact">${act}</div></div>${panel}${st.last_refusal ? `<p class="sub">Last refused: ${esc(new Date(st.last_refusal.at * 1000).toLocaleString())}, video ${esc(st.last_refusal.video)}.</p>${ytSaid(st.last_refusal.detail)}` : ""}</div></div></section>`;
+    <div class="appact">${act}</div></div>${panel}${st.proxies ? `<p class="sub">${st.proxies.count ? `YouTube is also asked through ${st.proxies.count} proxy address${st.proxies.count === 1 ? "" : "es"} when it refuses this server, so links keep working without cookies.` : st.proxies.webshare ? `The Webshare proxy list could not be fetched${st.proxies.error ? `: ${esc(st.proxies.error)}` : "."}` : "No proxies set. Set PEAKCUT_WEBSHARE_KEY in backend/.env so YouTube links keep working without cookies."}</p>` : ""}${st.last_refusal ? `<p class="sub">Last refused: ${esc(new Date(st.last_refusal.at * 1000).toLocaleString())}, video ${esc(st.last_refusal.video)}.</p>${ytSaid(st.last_refusal.detail)}` : ""}</div></div></section>`;
 }
 async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
 

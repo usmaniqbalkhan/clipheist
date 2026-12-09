@@ -23,7 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import admin as admins
-from . import campaigns, discover
+from . import campaigns, discover, proxies
 from . import account, load
 from . import (accounts, ai, alerts, auth, brain, config, creators, ctx, db, jobs, live, media, posting,
                profiles, render, safe, templates, transcribe, usage)
@@ -100,6 +100,7 @@ def _startup():
               "are sent to the admins' sign-in page and the clip balance is hidden. Set CLIPHEIST_SITE in backend/.env, "
               "e.g. CLIPHEIST_SITE=https://clipheist-beta.vercel.app", flush=True)
     from . import credits
+    credits.keep_awake()            # a free Supabase project pauses after a week unused, and sign-in stops working
     if credits.on_clip not in jobs.on_clip_ready:
         jobs.on_clip_ready.append(credits.on_clip)      # ClipHeist: a live recording's clips are charged one by one
     if _tools.missing():
@@ -2574,7 +2575,7 @@ def yt_cookies_get(request: Request):
     # the last time YouTube refused a video every way, with what it said: the real reason, for admins only
     return {"saved": f.is_file(), "updated": int(f.stat().st_mtime) if f.is_file() else 0,
             "last_refusal": {"at": int(last.get("at") or 0), "video": last.get("video", ""), "detail": last.get("detail", "")}
-            if last else None}
+            if last else None, "proxies": proxies.status()}
 
 
 @app.put("/api/youtube-cookies")

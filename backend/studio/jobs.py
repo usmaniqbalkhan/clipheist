@@ -241,6 +241,26 @@ def _set(job, **kw):
 
 CANCELLED = "Cancelled by you."
 
+# A YouTube video that every way refused is asked again after these waits (seconds) before the video is given up on.
+# Meanwhile its card says what is happening and counts down, instead of failing at once.
+YT_WAITS = (45, 90, 150)
+
+
+def _patient(job, fn, *a, **k):
+    """fn(*a, **k), asked again a few times minutes apart when YouTube turns the video away."""
+    for n, wait in enumerate((*YT_WAITS, None)):
+        try:
+            return fn(*a, **k)
+        except media.YouTubeBlocked:
+            if wait is None:
+                raise
+        end = time.time() + wait
+        while time.time() < end:
+            _set(job, stage=f"YouTube is slow to hand this video over. Asking again in {int(end - time.time()) + 1} s "
+                            f"(try {n + 2} of {len(YT_WAITS) + 1})")
+            time.sleep(max(0.05, min(5, end - time.time())))
+        media.forget_video(job["source"]["url"])      # the next try asks YouTube again, every way
+
 
 def cancel(job) -> dict:
     """Stop a video that is waiting or being made. Clips already finished are kept; the rest are dropped."""
@@ -1452,7 +1472,7 @@ def _run_job(job):
     vprog = {}                        # how far the background whole-video download is
     part_only = False                 # only the chosen part of the audio was fetched
     if src["type"] == "url":
-        meta = media.info(src["url"])
+        meta = _patient(job, media.info, src["url"])
         if meta["kind"] != "video":
             raise RuntimeError("That link is a channel or playlist, not a single video. Paste the link of one video.")
         if ((o["range_end"] or meta["duration"]) - (o["range_start"] or 0)) > config.MAX_VIDEO_HOURS * 3600:
@@ -1506,8 +1526,8 @@ def _run_job(job):
                 seen[0] = p
                 _set(job, progress=0.03 + 0.27 * p, stage=f"Downloading the stream · {int(p * 100)}%")
 
-        audio_file = media.download_audio(src["url"], d, got, start=o["range_start"], end=o["range_end"]) if part_only else \
-            media.download_audio(src["url"], d, got)
+        audio_file = _patient(job, media.download_audio, src["url"], d, got, start=o["range_start"], end=o["range_end"]) \
+            if part_only else _patient(job, media.download_audio, src["url"], d, got)
     else:
         pieces, audio_file = False, Path(src["path"])
         info = media.probe(audio_file)

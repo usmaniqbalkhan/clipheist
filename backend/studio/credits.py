@@ -32,6 +32,29 @@ def _req(method: str, path: str, body=None):
         return json.loads(resp.read() or b"null")
 
 
+# A free Supabase project goes to sleep after about a week with no requests, and then every sign-in on the website
+# fails until someone wakes it by hand. One tiny read every few hours keeps it awake.
+KEEP_AWAKE_EVERY = 6 * 3600
+_awake_started = False
+
+
+def keep_awake():
+    """Start the background read that keeps the Supabase project from pausing (once; nothing without Supabase)."""
+    global _awake_started
+    if not enabled() or _awake_started:
+        return
+    _awake_started = True
+
+    def loop():
+        while True:
+            try:
+                _req("GET", "profiles?select=id&limit=1")
+            except Exception as e:  # noqa: BLE001 - asleep, or a network blip: the next round tries again
+                print(f"[supabase] keep-awake read failed: {e}", flush=True)
+            time.sleep(KEEP_AWAKE_EVERY)
+    threading.Thread(target=loop, daemon=True, name="supabase-keep-awake").start()
+
+
 def _user(uid=None):
     return auth.get_user(uid or ctx.uid())
 

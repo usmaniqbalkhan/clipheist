@@ -69,3 +69,21 @@ Set `PEAKCUT_YT_PROXIES=http://<address>:<port>` (several can be given, comma-se
 server, then restart the app (`docker compose up -d`). ClipHeist tries YouTube through it only after the server's own
 address is refused. A paid residential proxy works, and so does a small proxy on a computer at home reached over
 Tailscale. Cookies and a proxy can be used together.
+
+## The no-cookies way: Webshare proxies (recommended)
+
+1. Make a Webshare account (webshare.io) and buy a **residential** plan (pay as you go, a few GB is plenty to start;
+   data-centre proxies are cheaper but YouTube refuses most of them, just as it refuses this server).
+2. In Webshare's dashboard open **API**, **API Keys**, and create a key.
+3. On the server, add `PEAKCUT_WEBSHARE_KEY=<the key>` to `backend/.env`, then `sudo docker compose up -d`.
+
+ClipHeist fetches the proxy list itself and keeps it fresh. When YouTube refuses the server, each video is tried
+through up to 4 different addresses (`PEAKCUT_YT_PROXY_TRIES`). Once an address gets through, the proxies are asked
+first for the next videos, so nobody waits to be refused. An admin sees how many addresses are in use under
+Settings, Connected apps, YouTube links. Each video's page and the video file come through the same address, which
+YouTube requires.
+
+Bandwidth: a downloaded video counts against the plan. A one-hour 720p video is roughly 0.5 to 1 GB.
+
+A video that every way refused is not failed at once: it waits and asks again three times (about five minutes in
+all) with a countdown on its card, and only then shows the upload-the-file option.

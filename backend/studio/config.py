@@ -136,6 +136,12 @@ YT_COOKIES = Path(env("PEAKCUT_YT_COOKIES") or DATA_DIR / "youtube-cookies.txt")
 # Optional: other addresses YouTube can be reached through when it refuses this machine (proxies you run yourself,
 # comma separated, like http://10.0.0.4:8888). Tried in order after this machine's own ways. Empty: none.
 YT_PROXIES = [p.strip() for p in env("PEAKCUT_YT_PROXIES", "").split(",") if p.strip()]
+# Optional: a Webshare (webshare.io) API key. Its proxy list is fetched and kept fresh, and YouTube is asked through
+# those addresses (several different ones per video) when it refuses this machine. Residential proxies get past
+# YouTube's bot check far more often than data-centre ones.
+WEBSHARE_KEY = env("PEAKCUT_WEBSHARE_KEY", "")
+# How many different proxy addresses one YouTube video is tried through before it is given up on for a while.
+YT_PROXY_TRIES = max(1, int(env("PEAKCUT_YT_PROXY_TRIES", "4") or 4))
 # the compact model for processors; a machine with a graphics card sets PEAKCUT_ASR_MODEL to the full-precision one
 ASR_MODEL_NAME = env("PEAKCUT_ASR_MODEL", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8")
 ASR_MODEL_DIR = MODELS_DIR / ASR_MODEL_NAME
