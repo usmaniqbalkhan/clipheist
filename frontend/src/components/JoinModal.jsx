@@ -33,9 +33,11 @@ export default function JoinModal({ onClose, toApp = false }) {
       },
       // The account service down or waking up answers with a server error or not at all: say so plainly, so
       // nobody thinks their Google account is the problem.
-      onError: (e) => setError((e?.status >= 500 || /fetch|network|timed? ?out/i.test(e?.message || ''))
-        ? 'Our sign-in service did not answer just now. Wait a minute and press the button again.'
-        : 'Google sign-in did not finish. Please try again.'),
+      onError: (e) => setError(e?.stuck
+        ? 'Google\'s sign-in window did not open or did not finish. Use the other way in below.'
+        : (e?.status >= 500 || /fetch|network|timed? ?out/i.test(e?.message || ''))
+          ? 'Our sign-in service did not answer just now. Wait a minute and press the button again.'
+          : 'Google sign-in did not finish. Please try again.'),
     }).catch(() => setError('Google sign-in could not load. Check your connection, or use the button below.'));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -65,6 +67,12 @@ export default function JoinModal({ onClose, toApp = false }) {
             {error}{' '}
             <button type="button" className="link-button" onClick={() => auth.signInRedirect({ toApp })}>Sign in another way</button>
           </div>
+        )}
+        {!error && (
+          <p className="jm-small center">
+            Button not working?{' '}
+            <button type="button" className="link-button" onClick={() => auth.signInRedirect({ toApp })}>Sign in on Google&apos;s page instead</button>
+          </p>
         )}
         <p className="jm-small center">We only get your name and email from Google. No spam.</p>
       </div>
